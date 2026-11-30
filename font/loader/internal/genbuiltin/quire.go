@@ -168,9 +168,7 @@ func makeQuireFace(src []byte, family, style string, required []string) (data []
 	if style == "BoldItalic" {
 		styleName = "Bold Italic"
 	}
-	sub.FamilyName = "Quire " + family
-	sub.Subfamily = styleName
-	sub.FullName = "Quire " + family + " " + styleName
+	sub.SetNames("Quire "+family, styleName)
 	sub.FontName = "Quire" + family + "-" + style
 	if strings.Contains(strings.ToLower(sub.Trademark), "liberation") {
 		sub.Trademark = ""

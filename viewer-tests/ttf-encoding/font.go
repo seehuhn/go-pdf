@@ -250,7 +250,7 @@ func (fb *fontBuilder) BuildFont(enc *encInfo) (font.Instance, error) {
 	// make .notdef (GID 0) look like X, so unmapped lookups render as "X"
 	outlines := newTTF.Outlines.(*glyf.Outlines)
 	outlines.Glyphs[0] = outlines.Glyphs[findGlyph['X']]
-	newTTF.FamilyName = fmt.Sprintf("Test%03d", fb.num)
+	newTTF.FontName = fmt.Sprintf("Test%03d", fb.num)
 	fb.num++
 
 	q := 1000 / float64(newTTF.UnitsPerEm)
@@ -418,10 +418,9 @@ func (f *testFont) Codes(s pdf.String) iter.Seq[font.Code] {
 	}
 }
 
-// GetName returns a human-readable name for the font.
-// For most font types, this is the PostScript name of the font.
+// PostScriptName returns the PostScript name of the font.
 func (f *testFont) PostScriptName() string {
-	return f.ttf.FamilyName
+	return f.ttf.FontName
 }
 
 func (f *testFont) ResourceName() pdf.Name {
