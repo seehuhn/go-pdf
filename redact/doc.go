@@ -5,9 +5,11 @@
 //
 // [Write] copies a document and, on every page, removes the content
 // that lies under the page's redaction annotations, draws the mark each
-// annotation describes, and deletes the annotations.  Text and image data in
-// the regions are removed from page content, form XObjects, tiling patterns,
-// soft-mask groups and the appearance streams of the kept annotations.
+// annotation describes, and deletes the annotations.  A mark without an
+// overlay form is outlined in near-black, inside the edge of its region.
+// Text and image data in the regions are removed from page content, form
+// XObjects, tiling patterns, soft-mask groups and the appearance streams of
+// the kept annotations.
 // Characters of the overlay text which the font of [Options.Style] lacks are
 // shown by its .notdef glyph.
 //

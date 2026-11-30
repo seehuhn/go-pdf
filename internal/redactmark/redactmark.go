@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 // Package redactmark draws the mark which replaces redacted content: an
-// overlay form, or a fill colour with overlay text.
+// overlay form, or a fill colour with overlay text inside an outline.
 package redactmark
 
 import (
@@ -97,10 +97,11 @@ type Mark struct {
 	Rect pdf.Rectangle
 
 	// Overlay, if not nil, is drawn with its origin at the lower-left corner
-	// of Rect.  Fill and Text are then ignored.
+	// of Rect.  Fill and Text are then ignored, and no outline is drawn.
 	Overlay *form.Form
 
-	// Fill, if not nil, fills the region.
+	// Fill, if not nil, fills the region.  A region without fill is still
+	// outlined.
 	Fill color.Color
 
 	// Text, if not nil, is drawn over the filled region and clipped to it.
@@ -139,7 +140,10 @@ func FromAnnotation(a *annotation.Redact, getFont func() font.Layouter) *Mark {
 	return m
 }
 
-// Draw draws the mark into b.  The graphics state of b is left as it was.
+// Draw draws the mark into b.  A mark with an overlay form is drawn as the
+// form says.  Otherwise the region is filled, the text is drawn over it, and
+// the region is outlined as by [DrawOutline].  The graphics state of b is
+// left as it was.
 //
 // The text parameters of b must have their default values: no character or
 // word spacing, horizontal scaling 100, no text rise and rendering mode 0.
@@ -149,9 +153,10 @@ func Draw(b *builder.Builder, m *Mark) {
 
 // DrawCharged is like [Draw], and accounts for the work done: before the
 // overlay text is laid out, it calls charge with the length of the text in
-// bytes, and before glyphs and quadrilaterals are drawn, it calls charge with
-// their number.  If charge returns an error, DrawCharged stops and returns
-// the error; the content of b is then incomplete.
+// bytes, before glyphs and quadrilaterals are drawn, it calls charge with
+// their number, and before the outline is drawn, it calls charge with the
+// work of finding it.  If charge returns an error, DrawCharged stops and
+// returns the error; the content of b is then incomplete.
 func DrawCharged(b *builder.Builder, m *Mark, charge func(n int64) error) error {
 	if m.Overlay != nil {
 		if err := charge(1); err != nil {
@@ -164,15 +169,15 @@ func DrawCharged(b *builder.Builder, m *Mark, charge func(n int64) error) error 
 		return nil
 	}
 
-	if m.Fill != nil {
-		if err := charge(int64(len(m.Quads))); err != nil {
-			return err
-		}
+	if err := charge(int64(len(m.Quads))); err != nil {
+		return err
+	}
+	hulls := regionHulls(m.Quads)
+
+	if m.Fill != nil && len(hulls) > 0 {
 		b.PushGraphicsState()
 		b.SetFillColor(m.Fill)
-		for _, q := range m.Quads {
-			q.Path(b)
-		}
+		regionPath(b, hulls)
 		b.Fill()
 		b.PopGraphicsState()
 	}
@@ -193,7 +198,8 @@ func DrawCharged(b *builder.Builder, m *Mark, charge func(n int64) error) error 
 			}
 		}
 	}
-	return nil
+
+	return drawOutline(b, hulls, charge)
 }
 
 // drawText draws the text in the frame of the quadrilateral, whose x-axis

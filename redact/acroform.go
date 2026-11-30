@@ -16,6 +16,7 @@ import (
 	"seehuhn.de/go/pdf/annotation/decode"
 	"seehuhn.de/go/pdf/graphics/content"
 	"seehuhn.de/go/pdf/graphics/form"
+	"seehuhn.de/go/pdf/pagetree"
 )
 
 // valueKeys lists the entries of a field which hold its value.
@@ -116,6 +117,90 @@ type formBuilder struct {
 	all []*fieldNode
 }
 
+// readForms reads the field tree and attaches the widgets which /Fields does
+// not reach, see [redactor.prepareForms].  It returns the builder, the form
+// dictionary (nil if there is none) and the root fields.
+func (red *redactor) readForms() (*formBuilder, pdf.Dict, []fieldKid, error) {
+	cur := pdf.CursorAt(red.x, nil)
+	var acro pdf.Dict
+	if obj := red.r.GetMeta().Catalog.AcroForm; obj != nil {
+		var err error
+		acro, err = pdf.Optional(cur.Dict(obj))
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
+
+	fb := &formBuilder{
+		red:     red,
+		cur:     cur,
+		deleted: map[pdf.Reference]bool{},
+		seen:    map[pdf.Reference]bool{},
+		nodes:   map[pdf.Reference]*fieldNode{},
+		widgets: map[pdf.Reference]*widgetNode{},
+	}
+	for _, ref := range red.deleted {
+		fb.deleted[ref] = true
+	}
+
+	var rootKids []fieldKid
+	if acro != nil {
+		roots, err := pdf.Optional(cur.Array(acro["Fields"]))
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		for _, obj := range roots {
+			n, err := fb.node(obj, nil)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			rootKids = append(rootKids, fieldKid{obj: obj, field: n})
+		}
+	}
+
+	// widgets which /Fields does not reach
+	for _, ref := range red.deleted {
+		if err := fb.attach(ref); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	for _, pg := range red.pages {
+		annots, err := pdf.Optional(cur.Array(pg.src["Annots"]))
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		for _, obj := range annots {
+			if ref, ok := obj.(pdf.Reference); ok {
+				if err := fb.attach(ref); err != nil {
+					return nil, nil, nil, err
+				}
+			}
+		}
+	}
+	return fb, acro, rootKids, nil
+}
+
+// HasSignatures reports whether the document has a signature field with a
+// value.  [Write] removes such values from its output.  The error is
+// [ErrTooComplex] if the form is beyond the work budget, and otherwise the
+// error of reading the form or the page tree.
+func HasSignatures(r *pdf.Reader) (bool, error) {
+	red := newRedactor(r)
+	it := pagetree.NewIterator(r)
+	for _, dict := range it.All() {
+		red.pages = append(red.pages, &pageState{src: dict})
+	}
+	if it.Err != nil {
+		return false, it.Err
+	}
+	fb, _, _, err := red.readForms()
+	if err != nil {
+		return false, err
+	}
+	_, signed := fb.decide()
+	return signed, nil
+}
+
 // prepareForms decides how the interactive form changes.
 //
 // The field tree is read from the /Fields entry of the form.  The fields of
@@ -141,62 +226,11 @@ type formBuilder struct {
 // which loses /V, and of a choice field which loses /I, are written again
 // with a new appearance.
 func (red *redactor) prepareForms() error {
-	cur := pdf.CursorAt(red.x, nil)
-	var acro pdf.Dict
-	if obj := red.r.GetMeta().Catalog.AcroForm; obj != nil {
-		var err error
-		acro, err = pdf.Optional(cur.Dict(obj))
-		if err != nil {
-			return err
-		}
+	fb, acro, rootKids, err := red.readForms()
+	if err != nil {
+		return err
 	}
-
-	fb := &formBuilder{
-		red:     red,
-		cur:     cur,
-		deleted: map[pdf.Reference]bool{},
-		seen:    map[pdf.Reference]bool{},
-		nodes:   map[pdf.Reference]*fieldNode{},
-		widgets: map[pdf.Reference]*widgetNode{},
-	}
-	for _, ref := range red.deleted {
-		fb.deleted[ref] = true
-	}
-
-	var rootKids []fieldKid
-	if acro != nil {
-		roots, err := pdf.Optional(cur.Array(acro["Fields"]))
-		if err != nil {
-			return err
-		}
-		for _, obj := range roots {
-			n, err := fb.node(obj, nil)
-			if err != nil {
-				return err
-			}
-			rootKids = append(rootKids, fieldKid{obj: obj, field: n})
-		}
-	}
-
-	// widgets which /Fields does not reach
-	for _, ref := range red.deleted {
-		if err := fb.attach(ref); err != nil {
-			return err
-		}
-	}
-	for _, pg := range red.pages {
-		annots, err := pdf.Optional(cur.Array(pg.src["Annots"]))
-		if err != nil {
-			return err
-		}
-		for _, obj := range annots {
-			if ref, ok := obj.(pdf.Reference); ok {
-				if err := fb.attach(ref); err != nil {
-					return err
-				}
-			}
-		}
-	}
+	cur := fb.cur
 
 	touched, signed := fb.decide()
 	xfa := red.regions && acro["XFA"] != nil

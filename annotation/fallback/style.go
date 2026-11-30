@@ -47,7 +47,8 @@ import (
 // QuadPoints, RO, OverlayText, Repeat, DA, Q) are not on this list: they keep
 // their meaning whatever the appearance stream shows, since they describe the
 // mark drawn when the redaction is applied.  The fallback uses them to draw
-// the rollover and down appearances, which preview that mark.
+// the rollover and down appearances, which show that mark.  It does not use C
+// or the border of a redaction annotation.
 
 // Style describes the look of the fallback appearance streams.  It carries no
 // state tied to a particular document and can be used for any number of them;
@@ -298,8 +299,11 @@ var ErrNoFallback = errors.New("no fallback appearance for this annotation type"
 //
 // For a redaction annotation the normal appearance marks the redaction as
 // pending, and the rollover and down appearances, which are generated as well,
-// preview the applied redaction.  The tint and outline which mark the region
-// use the annotation's Color, or red if Color is nil.
+// show the applied redaction.  Both outline the region in near-black, inside
+// its edge, with one line around the union of the quadrilaterals, except that
+// a redaction with an overlay form draws the form without an outline in the
+// rollover and down appearances.  The pending mark covers the region with a
+// translucent light gray, through which the content stays visible.
 func (g *Generator) AddAppearance(a annotation.Annotation) error {
 	return g.addAppearance(a, widgetOnState)
 }

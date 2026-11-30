@@ -4,10 +4,8 @@
 package redact
 
 import (
-	"cmp"
 	"iter"
 	"math"
-	"slices"
 
 	"seehuhn.de/go/geom/matrix"
 	"seehuhn.de/go/geom/vec"
@@ -16,11 +14,18 @@ import (
 	"seehuhn.de/go/pdf/internal/redactmark"
 )
 
+// Tolerance is the depth of overlap, in default user space units, at which
+// [Write] removes content on account of a region.  Content which
+// intersects a region by more than Tolerance is removed.  Content which
+// only touches a region, or overlaps it by less, is not removed on account
+// of that region.  The value matches the precision of coordinates written
+// with two decimal places.
+const Tolerance = 0.01
+
 const (
 	// touchTol is the distance in page units below which shapes which
-	// meet are considered to only touch.  It is the precision which
-	// pdf.Round(…,2) gives.
-	touchTol = 0.01
+	// meet are considered to only touch, see [Tolerance].
+	touchTol = Tolerance
 
 	// zeroWidthReach is the reach in page units of a line of width zero,
 	// which the viewer draws as thinnest possible line.
@@ -39,45 +44,10 @@ const (
 // point.
 type poly []vec.Vec2
 
-// convexHull returns the convex hull of pts, in counterclockwise order and
-// without collinear or duplicate vertices.  The hull of collinear points is
-// a segment, and the hull of coincident points is a point.
+// convexHull returns the convex hull of pts as a poly, as
+// [redactmark.ConvexHull] gives it.
 func convexHull(pts []vec.Vec2) poly {
-	p := slices.Clone(pts)
-	slices.SortFunc(p, func(a, b vec.Vec2) int {
-		return cmp.Or(cmp.Compare(a.X, b.X), cmp.Compare(a.Y, b.Y))
-	})
-	p = slices.Compact(p)
-	if len(p) < 3 {
-		return poly(p)
-	}
-
-	// Andrew's monotone chain
-	hull := make(poly, 0, 2*len(p))
-	for _, v := range p {
-		for len(hull) >= 2 && cross3(hull[len(hull)-2], hull[len(hull)-1], v) <= 0 {
-			hull = hull[:len(hull)-1]
-		}
-		hull = append(hull, v)
-	}
-	lower := len(hull) + 1
-	for i := len(p) - 2; i >= 0; i-- {
-		v := p[i]
-		for len(hull) >= lower && cross3(hull[len(hull)-2], hull[len(hull)-1], v) <= 0 {
-			hull = hull[:len(hull)-1]
-		}
-		hull = append(hull, v)
-	}
-	hull = hull[:len(hull)-1]
-	if len(hull) == 2 && hull[0] == hull[1] {
-		hull = hull[:1]
-	}
-	return hull
-}
-
-// cross3 returns the z-component of (b-a) x (c-a).
-func cross3(a, b, c vec.Vec2) float64 {
-	return b.Sub(a).Cross(c.Sub(a))
+	return poly(redactmark.ConvexHull(pts))
 }
 
 // regionHulls returns the convex hull of each quadrilateral.  The order of

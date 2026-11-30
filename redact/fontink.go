@@ -81,28 +81,27 @@ func chargedInk(cost func(cid.CID) int64, f plainInk) inkFunc {
 // gives none.  The argument is the result of the FontInfo method of the font.
 // Fonts without an embedded program give bounds only if they are one of the
 // standard 14 fonts.  Where the embedded program cannot be read or is of an
-// unsupported type, every glyph has ink without a bound.
+// unsupported type, or the built-in data of a standard font is unavailable,
+// every glyph has ink without a bound.
 func newInkFunc(info any) inkFunc {
+	if isSubstituted(info) {
+		return nil
+	}
 	switch fi := info.(type) {
 	case *dict.FontInfoSimple:
 		if fi.FontFile == nil {
-			return lookupInk(standardInk(fi))
+			// a standard font, whose built-in data gives the ink
+			return orUnbounded(lookupInk(standardInk(fi)))
 		}
 		return orUnbounded(simpleInk(fi))
 	case *dict.FontInfoCID:
-		if fi.FontFile == nil {
-			return nil
-		}
 		return orUnbounded(cidInk(fi))
 	case *dict.FontInfoGlyfEmbedded:
-		if fi.FontFile == nil {
-			return nil
-		}
 		return orUnbounded(glyfInk(fi))
-	case *dict.FontInfoType3:
-		return type3Ink(fi)
+	default:
+		// the only other kind of font which isSubstituted lets through
+		return type3Ink(info.(*dict.FontInfoType3))
 	}
-	return nil
 }
 
 // simpleGlyphName returns the glyph name a simple font selects for a CID,

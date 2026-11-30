@@ -461,7 +461,11 @@ func TestEmbeddedInkType1(t *testing.T) {
 // TestGlyphBoxesNoExtent checks that the glyphs of a font without usable
 // ascent and descent are bounded by their ink, where the font program gives
 // the ink of individual glyphs.
-func TestGlyphBoxesNoExtent(t *testing.T) {
+// embeddedTrueType returns an embedded TrueType font, as read from a PDF
+// file, together with its font descriptor, which the caller may modify, and
+// the codes of the string s.
+func embeddedTrueType(t *testing.T, s string) (font.Instance, *font.Descriptor, []byte) {
+	t.Helper()
 	F, err := truetype.NewSimple(makefont.TrueType(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -473,7 +477,7 @@ func TestGlyphBoxesNoExtent(t *testing.T) {
 		t.Fatal(err)
 	}
 	var codes []byte
-	for _, g := range F.Layout(nil, 1, "H").Seq {
+	for _, g := range F.Layout(nil, 1, s).Seq {
 		code, _ := F.Encode(g.GID, g.Text)
 		codes = F.Codec().AppendCode(codes, code)
 	}
@@ -488,6 +492,82 @@ func TestGlyphBoxesNoExtent(t *testing.T) {
 	if desc == nil {
 		t.Fatal("no font descriptor")
 	}
+	return inst, desc, codes
+}
+
+// TestFontExtentExported checks the extent of the advance box for the
+// different kinds of fonts.
+func TestFontExtentExported(t *testing.T) {
+	const eps = 1e-9
+
+	t.Run("descriptor", func(t *testing.T) {
+		inst, desc, _ := embeddedTrueType(t, "H")
+		desc.Ascent, desc.Descent = 1069, -293
+		d, a := FontExtent(inst)
+		if math.Abs(d+0.293) > eps || math.Abs(a-1.069) > eps {
+			t.Errorf("got [%g, %g], want [-0.293, 1.069]", d, a)
+		}
+	})
+
+	t.Run("bbox", func(t *testing.T) {
+		inst, desc, _ := embeddedTrueType(t, "H")
+		desc.Ascent, desc.Descent = 0, 0
+		desc.FontBBox = georect.Rect{LLx: -50, LLy: -310, URx: 900, URy: 1120}
+		d, a := FontExtent(inst)
+		if math.Abs(d+0.31) > eps || math.Abs(a-1.12) > eps {
+			t.Errorf("got [%g, %g], want [-0.31, 1.12]", d, a)
+		}
+	})
+
+	t.Run("standard font", func(t *testing.T) {
+		// a font dictionary without a descriptor reads as an empty one
+		f := (&dict.Type1{
+			PostScriptName: "Helvetica",
+			Descriptor:     &font.Descriptor{},
+			Encoding:       func(byte) (string, bool) { return "A", true },
+		}).MakeFont()
+		d, a := FontExtent(f)
+		if math.Abs(d+0.207) > eps || math.Abs(a-0.718) > eps {
+			t.Errorf("got [%g, %g], want [-0.207, 0.718]", d, a)
+		}
+	})
+
+	t.Run("substituted", func(t *testing.T) {
+		enc := func(byte) (string, bool) { return "A", true }
+		cases := []struct {
+			desc         *font.Descriptor
+			wantD, wantA float64
+		}{
+			{&font.Descriptor{FontName: "Test", Descent: -250, Ascent: 750}, substLo, substHi},
+			{&font.Descriptor{FontName: "Test", Descent: -250, Ascent: 750,
+				FontBBox: georect.Rect{LLx: 0, LLy: -600, URx: 1000, URy: 1700}}, -0.6, 1.7},
+		}
+		for _, c := range cases {
+			f := (&dict.Type1{PostScriptName: "Test", Descriptor: c.desc, Encoding: enc}).MakeFont()
+			d, a := FontExtent(f)
+			if math.Abs(d-c.wantD) > eps || math.Abs(a-c.wantA) > eps {
+				t.Errorf("got [%g, %g], want [%g, %g]", d, a, c.wantD, c.wantA)
+			}
+		}
+	})
+
+	t.Run("Type 3", func(t *testing.T) {
+		F := &type3.Font{
+			Glyphs:     []*type3.Glyph{{}},
+			FontMatrix: matrix.Matrix{0.001, 0, 0, 0.001, 0, 0},
+		}
+		inst, err := F.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d, a := FontExtent(inst); d != 0 || a != 0 {
+			t.Errorf("got [%g, %g], want [0, 0]", d, a)
+		}
+	})
+}
+
+func TestGlyphBoxesNoExtent(t *testing.T) {
+	inst, desc, codes := embeddedTrueType(t, "H")
 	desc.Ascent, desc.Descent, desc.FontBBox = 0, 0, georect.Rect{}
 	if _, _, ok := fontExtent(inst); ok {
 		t.Fatal("unexpected usable extent")

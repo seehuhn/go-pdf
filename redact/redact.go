@@ -110,28 +110,9 @@ func Write(w io.Writer, r *pdf.Reader, opts *Options) error {
 		wo.ID = [][]byte{meta.ID[0], fresh}
 	}
 
-	red := &redactor{
-		r:       r,
-		x:       pdf.NewExtractor(r),
-		version: version,
-		style:   opts.Style,
-
-		redirects: map[pdf.Reference]pdf.Reference{},
-		rewritten: map[pdf.Reference]*annotRewrite{},
-		fonts:     glyphBoxCache{},
-
-		workLimit: limits.StreamBudgetBase + 64*r.FileSize(),
-		tainted:   map[pdf.Reference]bool{},
-		fixes:     map[pdf.Reference]*fixJob{},
-		apEdits:   map[annotID]apEdit{},
-		shared:    map[pdf.Reference]pdf.Reference{},
-		fontSrc:   map[font.Instance]pdf.Object{},
-		nulled:    map[pdf.Reference]bool{},
-		dicts:     map[pdf.Reference]pdf.Dict{},
-		marks:     map[pdf.Reference]*redactmark.Mark{},
-		uses:      map[valueKey]int{},
-		copies:    map[valueKey]pdf.Reference{},
-	}
+	red := newRedactor(r)
+	red.version = version
+	red.style = opts.Style
 	if err := red.checkPages(); err != nil {
 		return err
 	}
@@ -306,6 +287,30 @@ type pageState struct {
 	// regions includes a tainted stream.  /Annots or /Contents is then
 	// written again.
 	annotEdits, aliasContents bool
+}
+
+// newRedactor returns a redactor which reads r, with the work limit for its
+// size.
+func newRedactor(r *pdf.Reader) *redactor {
+	return &redactor{
+		r:         r,
+		x:         pdf.NewExtractor(r),
+		workLimit: limits.StreamBudgetBase + 64*r.FileSize(),
+
+		redirects: map[pdf.Reference]pdf.Reference{},
+		rewritten: map[pdf.Reference]*annotRewrite{},
+		fonts:     glyphBoxCache{},
+		tainted:   map[pdf.Reference]bool{},
+		fixes:     map[pdf.Reference]*fixJob{},
+		apEdits:   map[annotID]apEdit{},
+		shared:    map[pdf.Reference]pdf.Reference{},
+		fontSrc:   map[font.Instance]pdf.Object{},
+		nulled:    map[pdf.Reference]bool{},
+		dicts:     map[pdf.Reference]pdf.Dict{},
+		marks:     map[pdf.Reference]*redactmark.Mark{},
+		uses:      map[valueKey]int{},
+		copies:    map[valueKey]pdf.Reference{},
+	}
 }
 
 // run executes the phases of the rewrite.

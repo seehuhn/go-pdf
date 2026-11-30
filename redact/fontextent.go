@@ -13,6 +13,7 @@ import (
 
 	"seehuhn.de/go/pdf/font"
 	"seehuhn.de/go/pdf/font/dict"
+	"seehuhn.de/go/pdf/font/standard"
 	"seehuhn.de/go/pdf/internal/stdmtx"
 )
 
@@ -161,16 +162,70 @@ func (c glyphBoxCache) get(f font.Instance) *glyphBoxes {
 	return gb
 }
 
+// FontExtent returns the vertical extent of the advance box of the glyphs of
+// f, the box which [Write] tests against the redaction regions together with
+// the ink of each glyph.  The result is given in text space units, where 1 is
+// the font size, relative to the baseline; descent is never positive and
+// ascent never negative.  Ink can extend beyond this range.
+//
+// The extent runs from the descent to the ascent of the font, or lies on the
+// baseline if the font gives no usable ascent.  A Type 3 font has no ascent
+// and descent, so both values are zero.  For a font which is neither embedded
+// nor one of the standard 14 fonts, a viewer draws substitute glyphs, and the
+// extent also covers the range of such glyphs and the font bounding box.
+func FontExtent(f font.Instance) (descent, ascent float64) {
+	info := f.FontInfo()
+	return advanceExtent(f, info, isSubstituted(info))
+}
+
+// advanceExtent returns the vertical extent of the advance box of the glyphs
+// of f, see [FontExtent].  The argument info is the result of the FontInfo
+// method of f, and substituted tells whether a viewer draws the glyphs with
+// a substitute font.
+func advanceExtent(f font.Instance, info any, substituted bool) (descent, ascent float64) {
+	if _, isType3 := info.(*dict.FontInfoType3); isType3 {
+		return 0, 0
+	}
+	descent, ascent, _ = fontExtent(f)
+	if substituted {
+		descent, ascent = min(descent, substLo), max(ascent, substHi)
+		if b, ok := fontBBox(f); ok {
+			descent, ascent = min(descent, b.LLy), max(ascent, b.URy)
+		}
+	}
+	return descent, ascent
+}
+
+// isSubstituted reports whether a viewer draws the glyphs of a font with a
+// substitute font: the font is neither embedded nor one of the standard 14
+// fonts.  The argument is the result of the FontInfo method of the font.
+func isSubstituted(info any) bool {
+	switch fi := info.(type) {
+	case *dict.FontInfoSimple:
+		if fi.FontFile != nil {
+			return false
+		}
+		_, ok := standard.ByName(fi.PostScriptName)
+		return !ok
+	case *dict.FontInfoCID:
+		return fi.FontFile == nil
+	case *dict.FontInfoGlyfEmbedded:
+		return fi.FontFile == nil
+	case *dict.FontInfoType3:
+		return false
+	}
+	return true
+}
+
 // newGlyphBoxes returns the glyph boxes of f.
 //
 // The box of a glyph is the union of the advance box and the ink bounds of
 // the glyph.  The advance box extends over the advance of the glyph and
-// from the descent to the ascent of the font, or lies on the baseline if the
-// font gives no usable ascent.  A Type 3 font has no ascent and descent.
-// Where the font program does not give ink bounds for individual glyphs,
-// since the font is substituted, the box also covers the range of substitute
-// glyphs and the font bounding box.  A font whose embedded program cannot be
-// analysed has no bound.
+// vertically over the range given by [FontExtent].  Where the font program
+// does not give ink bounds for individual glyphs, since the font is
+// substituted, the box also covers the range of substitute glyphs and the
+// horizontal range of the font bounding box.  A font whose embedded program
+// cannot be analysed has no bound.
 func newGlyphBoxes(f font.Instance) *glyphBoxes {
 	info := f.FontInfo()
 	g := &glyphBoxes{
@@ -178,15 +233,10 @@ func newGlyphBoxes(f font.Instance) *glyphBoxes {
 		ink:      newInkFunc(info),
 		inks:     map[cid.CID]georect.Rect{},
 	}
-	if _, isType3 := info.(*dict.FontInfoType3); isType3 {
-		return g
-	}
-	g.descent, g.ascent, _ = fontExtent(f)
-	if g.ink == nil {
-		g.substituted = true
-		g.descent, g.ascent = min(g.descent, substLo), max(g.ascent, substHi)
+	g.substituted = isSubstituted(info)
+	g.descent, g.ascent = advanceExtent(f, info, g.substituted)
+	if g.substituted {
 		if b, ok := fontBBox(f); ok {
-			g.descent, g.ascent = min(g.descent, b.LLy), max(g.ascent, b.URy)
 			g.xRange = &[2]float64{b.LLx, b.URx}
 		}
 	}

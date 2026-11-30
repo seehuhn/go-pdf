@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 // This program shows redaction annotations with fallback appearances.  The
-// normal appearance marks the region as pending (outline and light tint).
-// Hovering over or pressing an annotation previews the applied redaction in
-// viewers which draw the rollover and down appearances.
+// normal appearance marks the region as pending (outline and translucent
+// gray).  Hovering over or pressing an annotation previews the applied
+// redaction in viewers which draw the rollover and down appearances.
 package main
 
 import (
@@ -32,9 +32,6 @@ var alignName = map[pdf.TextAlign]string{
 	pdf.TextAlignCenter: "centre",
 	pdf.TextAlignRight:  "right",
 }
-
-// outline is the border a reader supplies for a file without /Border
-var outline = &annotation.Border{Width: 1}
 
 func main() {
 	fmt.Println("writing test.pdf ...")
@@ -105,7 +102,7 @@ func run() error {
 	q := append(quad("The password is ", "hunter2"), quad("The password is hunter2 and the account number is ", "12345678")...)
 	r := pdf.RectangleFromPoints(q...)
 	if err := add(&annotation.Redact{
-		Rect: r, Flags: annotation.FlagPrint, Border: outline,
+		Rect: r, Flags: annotation.FlagPrint,
 		QuadPoints: q,
 		FillColor:  color.DeviceRGB{0, 0, 0},
 	}); err != nil {
@@ -115,14 +112,14 @@ func run() error {
 
 	label("rectangle only")
 	if err := add(&annotation.Redact{
-		Rect: box(30), Flags: annotation.FlagPrint, Border: outline,
+		Rect: box(30), Flags: annotation.FlagPrint,
 	}); err != nil {
 		return err
 	}
 
 	label("fill colour")
 	if err := add(&annotation.Redact{
-		Rect: box(30), Flags: annotation.FlagPrint, Border: outline,
+		Rect: box(30), Flags: annotation.FlagPrint,
 		FillColor: color.DeviceRGB{0.2, 0.2, 0.6},
 	}); err != nil {
 		return err
@@ -131,7 +128,7 @@ func run() error {
 	for _, align := range []pdf.TextAlign{pdf.TextAlignLeft, pdf.TextAlignCenter, pdf.TextAlignRight} {
 		label(fmt.Sprintf("overlay text, %s aligned, fixed size", alignName[align]))
 		if err := add(&annotation.Redact{
-			Rect: box(30), Flags: annotation.FlagPrint, Border: outline,
+			Rect: box(30), Flags: annotation.FlagPrint,
 			FillColor:         color.DeviceRGB{0, 0, 0},
 			OverlayText:       pdf.Text("REDACTED"),
 			DefaultAppearance: "/Helv 12 Tf 1 g",
@@ -143,7 +140,7 @@ func run() error {
 
 	label("overlay text, automatic size")
 	if err := add(&annotation.Redact{
-		Rect: box(30), Flags: annotation.FlagPrint, Border: outline,
+		Rect: box(30), Flags: annotation.FlagPrint,
 		FillColor:         color.DeviceRGB{0.9, 0.9, 0.9},
 		OverlayText:       pdf.Text("SECRET"),
 		DefaultAppearance: "/Helv 0 Tf 0.8 0 0 rg",
@@ -155,7 +152,7 @@ func run() error {
 	for _, align := range []pdf.TextAlign{pdf.TextAlignLeft, pdf.TextAlignCenter} {
 		label(fmt.Sprintf("repeated overlay text, %s aligned", alignName[align]))
 		if err := add(&annotation.Redact{
-			Rect: box(60), Flags: annotation.FlagPrint, Border: outline,
+			Rect: box(60), Flags: annotation.FlagPrint,
 			FillColor:         color.DeviceRGB{0, 0, 0},
 			OverlayText:       pdf.Text("CONFIDENTIAL"),
 			DefaultAppearance: "/Helv 9 Tf 1 1 0 rg",
@@ -185,7 +182,7 @@ func run() error {
 	overlay := &form.Form{Content: ops, Res: b.Resources, BBox: pdf.Rectangle{URx: 300, URy: 30}}
 	label("overlay form")
 	if err := add(&annotation.Redact{
-		Rect: box(30), Flags: annotation.FlagPrint, Border: outline,
+		Rect: box(30), Flags: annotation.FlagPrint,
 		Overlay: overlay,
 	}); err != nil {
 		return err
