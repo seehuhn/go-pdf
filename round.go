@@ -14,8 +14,13 @@ func Round(x float64, digits int) float64 {
 	// Thanks, Alexander Ertli:
 	// https://groups.google.com/g/golang-nuts/c/UfynqG8K1n0/m/PqyZfANPAgAJ
 	scale := math.Pow10(digits)
+	y := x * scale
+	if math.IsInf(y, 0) {
+		// x is too large to have digits after the decimal point
+		return x
+	}
 	// +0 turns -0 into 0, which is written without a sign
-	return math.Round(x*scale)/scale + 0
+	return math.Round(y)/scale + 0
 }
 
 // Numbers are written in the shortest form which reads back as the same

@@ -35,8 +35,8 @@ func Type3() (font.Layouter, error) {
 		Ascent:             float64(info.Ascent),
 		Descent:            float64(info.Descent),
 		Leading:            float64(info.Ascent - info.Descent + info.LineGap),
-		CapHeight:          float64(info.CapHeight),
-		XHeight:            float64(info.XHeight),
+		CapHeight:          float64(info.CapHeightOrMeasured()),
+		XHeight:            float64(info.XHeightOrMeasured()),
 		UnderlinePosition:  float64(info.UnderlinePosition),
 		UnderlineThickness: float64(info.UnderlineThickness),
 	}

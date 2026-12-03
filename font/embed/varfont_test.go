@@ -270,13 +270,13 @@ func TestVarFontMVARCapHeight(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	wantCapHeight := float64(inst.CapHeight)
+	wantCapHeight := float64(inst.CapHeightOrMeasured())
 	if d.Descriptor.CapHeight != wantCapHeight {
 		t.Errorf("CapHeight: got %v, want %v", d.Descriptor.CapHeight, wantCapHeight)
 	}
 
 	def, _ := varfont.Glyf().Instantiate(nil)
-	if float64(def.CapHeight) == wantCapHeight {
+	if float64(def.CapHeightOrMeasured()) == wantCapHeight {
 		t.Error("instanced CapHeight equals the default; the MVAR delta had no effect")
 	}
 }

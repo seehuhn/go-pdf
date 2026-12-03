@@ -30,6 +30,18 @@ func TestRoundSimple2(t *testing.T) {
 	}
 }
 
+// TestRoundLarge checks that values whose scaled form overflows, which have
+// no digits after the decimal point, are returned unchanged.
+func TestRoundLarge(t *testing.T) {
+	for _, x := range []float64{1.5e308, -1.7e308, math.MaxFloat64} {
+		for _, digits := range []int{1, 2, 6} {
+			if got := Round(x, digits); got != x {
+				t.Errorf("Round(%g, %d) = %g", x, digits, got)
+			}
+		}
+	}
+}
+
 // testRound tests whether y corresponds to x rounded to the specified number
 // of digits.
 func testRound(t *testing.T, x, y float64, digits int) {

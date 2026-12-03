@@ -37,7 +37,7 @@ func TrueType() *sfnt.Font {
 func addVertical(info *sfnt.Font) {
 	n := info.NumGlyphs()
 	upem := float64(info.UnitsPerEm)
-	xHeight := float64(info.XHeight)
+	xHeight := float64(info.XHeightOrMeasured())
 
 	tallHeight := funit.Uint16(info.UnitsPerEm)
 	tallOrigin := info.Ascent

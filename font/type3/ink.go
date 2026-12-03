@@ -75,6 +75,57 @@ func rectRegion(r rect.Rect) region {
 	return region{r: r}
 }
 
+// pathRegion returns the region the path q, given in glyph space, covers.
+// A path with a segment and a coordinate which is not a finite number, as a
+// transformation which overflows can give, is bounded by the whole plane.
+func pathRegion(q path.Path) region {
+	if !isFinitePath(q) {
+		if !hasSegment(q) {
+			return region{empty: true}
+		}
+		return wholePlane
+	}
+	return boundedRegion(q.TightBBox())
+}
+
+// hasSegment reports whether the path q has a segment.  As for
+// [path.Path.TightBBox], a [path.CmdMoveTo] which starts no segment does
+// not count, nor does a [path.CmdClose] which follows no
+// [path.CmdMoveTo].
+func hasSegment(q path.Path) bool {
+	moved := false
+	for cmd := range q {
+		switch cmd {
+		case path.CmdMoveTo:
+			moved = true
+		case path.CmdClose:
+			if moved {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+// isFinitePath reports whether all coordinates of the path q are finite.
+func isFinitePath(q path.Path) bool {
+	for _, pts := range q {
+		for _, pt := range pts {
+			if !pt.IsFinite() {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// isFinite reports whether x is neither infinite nor NaN.
+func isFinite(x float64) bool {
+	return !math.IsInf(x, 0) && !math.IsNaN(x)
+}
+
 // boundedRegion returns the region a bounding box reports, where ok is
 // false for a box around nothing.
 func boundedRegion(r rect.Rect, ok bool) region {
@@ -194,7 +245,7 @@ func (b *inkBounds) clipRegion(cps []graphics.ClipPath) region {
 	}
 	b.clips = b.clips[:n]
 	for _, cp := range cps[n:] {
-		r := boundedRegion(cp.Path.Iter().Transform(cp.CTM).TightBBox())
+		r := pathRegion(cp.Path.Iter().Transform(cp.CTM))
 		if len(b.clips) > 0 {
 			r = r.intersect(b.clips[len(b.clips)-1].region)
 		}
@@ -238,7 +289,7 @@ func (b *inkBounds) apply(name content.OpName, args []pdf.Object) {
 		cps := gs.ClipPaths[:numClips]
 		p := st.PaintedPath().Iter()
 		if pp.Fill {
-			b.addClipped(boundedRegion(p.Transform(gs.CTM).TightBBox()), cps)
+			b.addClipped(pathRegion(p.Transform(gs.CTM)), cps)
 		}
 		if pp.Stroke {
 			b.addClipped(b.strokeRegion(p), cps)
@@ -554,12 +605,20 @@ func (b *inkBounds) allExtents(F font.Instance, g *font.Geometry) rect.Rect {
 // space coordinate is a linear function of the user space position, so its
 // range over the stroke is found by mapping user space with a rotation and
 // uniform scaling, which keeps the pen a disc, onto an x-axis along which
-// that coordinate grows.
+// that coordinate grows.  Where this mapping overflows, the range is
+// unbounded, unless the path has no segment.
 func strokeBBox(p path.Path, C matrix.Matrix, opt path.StrokeOptions) (rect.Rect, bool) {
 	xRange := func(a, c float64) (lo, hi float64, ok bool) {
 		o := opt
 		o.Width = opt.Width * math.Hypot(a, c)
-		r, ok := p.Transform(matrix.Matrix{a, -c, c, a, 0, 0}).StrokeBBox(o)
+		q := p.Transform(matrix.Matrix{a, -c, c, a, 0, 0})
+		if !isFinite(o.Width) || !isFinitePath(q) {
+			if !hasSegment(p) {
+				return 0, 0, false
+			}
+			return math.Inf(-1), math.Inf(+1), true
+		}
+		r, ok := q.StrokeBBox(o)
 		return r.LLx, r.URx, ok
 	}
 	llx, urx, okX := xRange(C[0], C[2])

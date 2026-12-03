@@ -55,8 +55,8 @@ func FromSFNT(info *sfnt.Font, fontBBox rect.Rect) *font.Descriptor {
 		Ascent:       math.Round(float64(info.Ascent) * q),
 		Descent:      math.Round(float64(info.Descent) * q),
 		Leading:      math.Round(float64(info.Ascent-info.Descent+info.LineGap) * q),
-		CapHeight:    math.Round(float64(info.CapHeight) * q),
-		XHeight:      math.Round(float64(info.XHeight) * q),
+		CapHeight:    math.Round(float64(info.CapHeightOrMeasured()) * q),
+		XHeight:      math.Round(float64(info.XHeightOrMeasured()) * q),
 	}
 
 	// Stem widths and the ForceBold flag live in the CFF private dictionary.

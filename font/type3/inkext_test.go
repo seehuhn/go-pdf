@@ -1153,6 +1153,78 @@ func TestGlyphExtentD1Overflow(t *testing.T) {
 	}
 }
 
+// TestGlyphExtentPathOverflow checks paths and line widths which overflow
+// when mapped to glyph space.  The curve of the first cases runs in glyph
+// space from the origin to (0, 6), bulging out to x = 1.5e308, and it has no
+// extremum in y; only its control points overflow.  A path without segment
+// paints nothing, wherever it lies.
+func TestGlyphExtentPathOverflow(t *testing.T) {
+	scale := matrix.Matrix{2, 0, 0, 2, 0, 0}
+	bulge := func(b *builder.Builder) {
+		b.MoveTo(0, 0)
+		b.CurveTo(1e308, 1, 1e308, 2, 0, 3)
+	}
+	cases := []struct {
+		name  string
+		draw  func(b *builder.Builder)
+		check checker
+	}{
+		{"fill", func(b *builder.Builder) {
+			b.Transform(scale)
+			bulge(b)
+			b.Fill()
+		}, infinite},
+		{"stroke", func(b *builder.Builder) {
+			setStroke(b, 1, graphics.LineCapButt)
+			b.Transform(scale)
+			bulge(b)
+			b.Stroke()
+		}, infinite},
+		{"clip", func(b *builder.Builder) {
+			// the area enclosed by the curve contains the rectangle
+			b.Transform(scale)
+			bulge(b)
+			b.ClipNonZero()
+			b.EndPath()
+			b.Transform(matrix.Matrix{0.5, 0, 0, 0.5, 0, 0})
+			b.Rectangle(1, 2, 2, 2)
+			b.Fill()
+		}, tight(rect.Rect{LLx: 1, LLy: 2, URx: 3, URy: 4})},
+		{"wide stroke", func(b *builder.Builder) {
+			// the path stays finite, but the line width overflows
+			setStroke(b, 1e308, graphics.LineCapButt)
+			b.Transform(scale)
+			b.MoveTo(0, 0)
+			b.LineTo(0, 1)
+			b.Stroke()
+		}, infinite},
+		{"fill without segment", func(b *builder.Builder) {
+			b.Transform(scale)
+			b.MoveTo(1e308, 0)
+			b.Fill()
+		}, empty},
+		{"stroke without segment", func(b *builder.Builder) {
+			setStroke(b, 1, graphics.LineCapRound)
+			b.Transform(scale)
+			b.MoveTo(1e308, 0)
+			b.Stroke()
+		}, empty},
+		{"closed point", func(b *builder.Builder) {
+			// a zero-length line, drawn as a disc by the round cap
+			setStroke(b, 1, graphics.LineCapRound)
+			b.Transform(scale)
+			b.MoveTo(1e308, 0)
+			b.ClosePath()
+			b.Stroke()
+		}, infinite},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			c.check(t, glyphExtent(t, false, c.draw))
+		})
+	}
+}
+
 // TestGlyphExtentReach checks that a glyph whose ink reaches far beyond its
 // em square has an extent without bound, whether the ink is painted or
 // declared by d1, while ink a few em across keeps its extent.

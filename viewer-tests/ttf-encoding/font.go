@@ -30,9 +30,10 @@ import (
 )
 
 type fontBuilder struct {
-	base *sfnt.Font
-	cmap sfntcmap.Subtable
-	num  int
+	base      *sfnt.Font
+	cmap      sfntcmap.Subtable
+	capHeight funit.Int16
+	num       int
 }
 
 func NewFontBuilder() (*fontBuilder, error) {
@@ -46,14 +47,17 @@ func NewFontBuilder() (*fontBuilder, error) {
 		return nil, fmt.Errorf("gofont: cmap: %w", err)
 	}
 
+	// measured before the cmap is removed
+	capHeight := base.CapHeightOrMeasured()
 	base.CMapTable = nil
 	base.Gdef = nil
 	base.Gpos = nil
 	base.Gsub = nil
 
 	res := &fontBuilder{
-		base: base,
-		cmap: cmap,
+		base:      base,
+		cmap:      cmap,
+		capHeight: capHeight,
 	}
 	return res, nil
 }
@@ -305,7 +309,7 @@ func (fb *fontBuilder) BuildFont(enc *encInfo) (font.Instance, error) {
 		bbox:      pdfBBox,
 		ascent:    newTTF.Ascent.AsFloat(q),
 		descent:   newTTF.Descent.AsFloat(q),
-		capHeight: newTTF.CapHeight.AsFloat(q),
+		capHeight: fb.capHeight.AsFloat(q),
 
 		encoding: encoding,
 		symbolic: enc.useSymbolic,
@@ -383,7 +387,11 @@ func (f *testFont) Embed(rm *pdf.EmbedHelper) (pdf.Native, error) {
 	}
 	var extra []any
 	if f.post != nil {
-		extra = append(extra, "post", f.post.Encode())
+		postData, err := f.post.Encode()
+		if err != nil {
+			return nil, err
+		}
+		extra = append(extra, "post", postData)
 	}
 	n, err := f.ttf.WriteTrueTypePDF(fontFileStream, extra...)
 	if err != nil {

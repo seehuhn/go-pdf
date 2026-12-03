@@ -29,8 +29,8 @@ const (
 // The bounding box is the union of the glyph extents, and is returned here
 // so that the font descriptor needs no second pass over the glyph outlines.
 //
-// The cap height and x-height need no measuring here: the sfnt reader
-// already measures them from the glyphs where the OS/2 table has none.
+// The cap height and x-height come from the OS/2 table or, where that has
+// none, are measured from the glyphs by the sfnt package.
 func FromSFNT(info *sfnt.Font) (*font.Geometry, rect.Rect) {
 	q := 1 / float64(info.UnitsPerEm)
 
@@ -46,8 +46,8 @@ func FromSFNT(info *sfnt.Font) (*font.Geometry, rect.Rect) {
 		Ascent:             float64(info.Ascent) * q,
 		Descent:            float64(info.Descent) * q,
 		Leading:            float64(info.Ascent-info.Descent+info.LineGap) * q,
-		CapHeight:          float64(info.CapHeight) * q,
-		XHeight:            float64(info.XHeight) * q,
+		CapHeight:          float64(info.CapHeightOrMeasured()) * q,
+		XHeight:            float64(info.XHeightOrMeasured()) * q,
 		UnderlinePosition:  pdf.Round(float64(info.UnderlinePosition)*q, 6),
 		UnderlineThickness: pdf.Round(float64(info.UnderlineThickness)*q, 6),
 

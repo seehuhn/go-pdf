@@ -266,7 +266,7 @@ func makeTestFonts() (*testFonts, error) {
 		FontBBox:   testCFF.FontBBoxPDF(),
 		Ascent:     math.Round(orig.Ascent.AsFloat(q)),
 		Descent:    math.Round(orig.Descent.AsFloat(q)),
-		CapHeight:  math.Round(orig.CapHeight.AsFloat(q)),
+		CapHeight:  math.Round(orig.CapHeightOrMeasured().AsFloat(q)),
 		StemV:      80,
 	}
 

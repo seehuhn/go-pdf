@@ -246,6 +246,44 @@ func TestCloudOutlineDegenerate(t *testing.T) {
 	}
 }
 
+// TestCloudOutlineFloatRange checks polygons at the limits of float64: a
+// cloud is drawn where its paths can be computed with finite coordinates,
+// and given up on otherwise.
+func TestCloudOutlineFloatRange(t *testing.T) {
+	square := func(x0, s float64) []vec.Vec2 {
+		return []vec.Vec2{{X: x0, Y: x0}, {X: x0 + s, Y: x0}, {X: x0 + s, Y: x0 + s}, {X: x0, Y: x0 + s}}
+	}
+	cases := []struct {
+		name  string
+		verts []vec.Vec2
+		want  bool
+	}{
+		{"huge", square(0, 1e300), true},
+		{"near the limit", square(1.3e308, 4e307), true},
+		// a notched square, whose area sums triangles of both signs
+		{"area overflows", []vec.Vec2{{X: 0, Y: 0}, {X: 4e200, Y: 0}, {X: 4e200, Y: 4e200}, {X: 2e200, Y: 1e200}, {X: 0, Y: 4e200}}, false},
+		{"perimeter overflows", square(-1e308, 1.7e308), false},
+		{"bulges overflow", square(math.MaxFloat64-2.5e307, 2.5e307), false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			fill, stroke, ok := CloudOutline(c.verts, 1, 1)
+			if ok != c.want {
+				t.Fatalf("ok = %v, want %v", ok, c.want)
+			}
+			for _, p := range []path.Path{fill, stroke} {
+				for _, pts := range p {
+					for _, q := range pts {
+						if !q.IsFinite() {
+							t.Fatalf("point %v is not finite", q)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
 // cloudRect is a w by h rectangle, counter-clockwise from the origin.
 func cloudRect(w, h float64) []vec.Vec2 {
 	return []vec.Vec2{{X: 0, Y: 0}, {X: w, Y: 0}, {X: w, Y: h}, {X: 0, Y: h}}

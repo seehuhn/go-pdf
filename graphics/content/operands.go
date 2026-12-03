@@ -33,6 +33,9 @@ import (
 //   - CS and cs need a device colour space, Pattern, or a colour space
 //     which the resources provide;
 //   - d needs an array of numbers;
+//   - cm needs a matrix whose product with the CTM is finite, and re a
+//     rectangle whose opposite corner is finite: where the arithmetic
+//     overflows, neither leaves a usable result;
 //   - SC, SCN, sc and scn keep as many numeric operands as the current
 //     colour space has components, and SCN and scn also keep the last
 //     name operand, placed last;
@@ -111,10 +114,29 @@ func (s *State) operands(name OpName, args []pdf.Object, tf *font.Instance) (op 
 	case OpSetFillRGB, OpSetStrokeRGB:
 		return take("nnn")
 	case OpSetFillCMYK, OpSetStrokeCMYK,
-		OpCurveToV, OpCurveToY, OpRectangle:
+		OpCurveToV, OpCurveToY:
 		return take("nnnn")
-	case OpCurveTo, OpTransform, OpTextSetMatrix,
+	case OpCurveTo, OpTextSetMatrix,
 		OpType3UncoloredGlyph:
+		return take("nnnnnn")
+	case OpRectangle:
+		if !match("nnnn") {
+			return name, nil, false, false
+		}
+		p, _ := getVec2(args, 0)
+		size, _ := getVec2(args, 2)
+		if !p.Add(size).IsFinite() {
+			return name, nil, false, false
+		}
+		return take("nnnn")
+	case OpTransform:
+		if !match("nnnnnn") {
+			return name, nil, false, false
+		}
+		m, _ := getMatrix(args)
+		if !m.Mul(s.GState.CTM).IsFinite() {
+			return name, nil, false, false
+		}
 		return take("nnnnnn")
 	case OpSetRenderingIntent, OpSetExtGState, OpXObject,
 		OpShading, OpBeginMarkedContent, OpMarkedContentPoint:

@@ -9,6 +9,7 @@ import (
 	"seehuhn.de/go/geom/linalg"
 	"seehuhn.de/go/geom/path"
 	"seehuhn.de/go/geom/polygon"
+	"seehuhn.de/go/geom/rect"
 	"seehuhn.de/go/geom/vec"
 	"seehuhn.de/go/pdf"
 	"seehuhn.de/go/pdf/graphics"
@@ -63,21 +64,29 @@ type cloudOutline struct {
 }
 
 // newCloudOutline computes the cloud outline for a polygon.  It returns nil
-// where no cloud is drawn: a degenerate polygon, or one whose border is so
-// wide that nothing is left inside it (see [cloudGiveUp]).
+// where no cloud is drawn: a degenerate polygon, one whose border is so wide
+// that nothing is left inside it (see [cloudGiveUp]), or one too large, or
+// too near the limits of float64, for its cloud to be computed.
 func newCloudOutline(vertices []vec.Vec2, intensity, lw float64) *cloudOutline {
 	n := len(vertices)
 	if n < 3 {
 		return nil
 	}
 
+	// a perimeter which overflows leaves the sample points undefined
 	perimeter := polygon.Perimeter(vertices)
-	if !(perimeter > 0) {
+	if !(perimeter > 0) || math.IsInf(perimeter, 1) {
+		return nil
+	}
+
+	// an area which overflows to Inf-Inf leaves the winding unknown
+	area := polygon.SignedArea(vertices)
+	if math.IsNaN(area) {
 		return nil
 	}
 
 	// ensure CCW winding
-	if polygon.SignedArea(vertices) < 0 {
+	if area < 0 {
 		rev := make([]vec.Vec2, n)
 		for i, v := range vertices {
 			rev[n-1-i] = v
@@ -166,12 +175,42 @@ func newCloudOutline(vertices []vec.Vec2, intensity, lw float64) *cloudOutline {
 		}
 	}
 
-	return &cloudOutline{
+	co := &cloudOutline{
 		points:  points,
 		cusps:   cusps,
 		hasBase: hasBase,
 		noTicks: lw > cloudTickLimit*size,
 	}
+	if !co.isFinite() {
+		return nil
+	}
+	return co
+}
+
+// isFinite reports whether every coordinate of the cloud's paths is finite.
+// The control points of a bulge, and the tick across its end, lie less than
+// a chord from the bulge's end points, so the paths lie in the box round the
+// sample points grown by the longest chord.
+func (co *cloudOutline) isFinite() bool {
+	var maxChord float64
+	for i := range co.numBulges() {
+		p0 := co.points[co.cusps[i]]
+		p3 := co.points[co.cusps[co.bulgeEnd(i)]]
+		maxChord = max(maxChord, p3.Sub(p0).Length())
+	}
+	for _, p := range co.points {
+		if !p.IsFinite() {
+			return false
+		}
+	}
+	bbox := rect.Rect{
+		LLx: co.points[0].X, LLy: co.points[0].Y,
+		URx: co.points[0].X, URy: co.points[0].Y,
+	}
+	for _, p := range co.points[1:] {
+		bbox.Add(p.X, p.Y)
+	}
+	return bbox.Grow(maxChord).IsFinite()
 }
 
 // numBulges returns the number of cloud bulges.
@@ -196,8 +235,9 @@ func (co *cloudOutline) bulgeEnd(i int) int {
 // with intensity (0 to 2). The stroke path carries a small tick across each
 // cusp, except where the pen is wide enough to blot the ticks into the
 // bulges, when they are left out. ok is false where the border is too wide
-// for the polygon to enclose anything, in which case a caller draws the
-// plain polygon instead.
+// for the polygon to enclose anything, or where the polygon is too large, or
+// too near the limits of float64, for its cloud to be computed.  A caller
+// then draws the plain polygon instead.
 func CloudOutline(vertices []vec.Vec2, intensity, lineWidth float64) (fill, stroke path.Path, ok bool) {
 	co := newCloudOutline(vertices, intensity, lineWidth)
 	if co == nil {
@@ -478,8 +518,9 @@ func runNearMinY(points []vec.Vec2, start, length int, minY, yRange float64) boo
 // drawCloudyBorder draws a cloudy border round a polygon and returns the
 // rectangle its ink lies in, the stroke included; see [cloudOutline.draw].
 //
-// Where the border is too wide for a cloud, nothing is drawn and the second
-// result is false.  The caller then draws the plain border of its shape.
+// Where no cloud is drawn (see [newCloudOutline]), nothing is drawn and the
+// second result is false.  The caller then draws the plain border of its
+// shape.
 func drawCloudyBorder(b *builder.Builder, vertices []vec.Vec2,
 	intensity, lw float64, hasFill, hasStroke bool) (pdf.Rectangle, bool) {
 

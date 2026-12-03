@@ -61,7 +61,7 @@ func TestNotdefGenerated(t *testing.T) {
 			if f.IsFixedPitch() {
 				advance = f.GlyphWidth(0)
 			}
-			box := makeNotdefBox(float64(f.UnitsPerEm), advance, float64(f.CapHeight))
+			box := makeNotdefBox(float64(f.UnitsPerEm), advance, float64(f.CapHeightOrMeasured()))
 			if got := f.GlyphWidth(0); got != box.advance {
 				t.Errorf("advance %g, want %g", got, box.advance)
 			}
@@ -86,7 +86,7 @@ func TestNotdefGenerated(t *testing.T) {
 				}
 			case *cff.Outlines:
 				old := outl.Glyphs[0]
-				setNotdefCFF(outl, float64(f.UnitsPerEm), float64(f.CapHeight))
+				setNotdefCFF(outl, float64(f.UnitsPerEm), float64(f.CapHeightOrMeasured()))
 				if diff := cmp.Diff(old, outl.Glyphs[0]); diff != "" {
 					t.Errorf("wrong glyph (-want +got):\n%s", diff)
 				}

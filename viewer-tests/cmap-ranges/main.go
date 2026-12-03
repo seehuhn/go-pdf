@@ -118,6 +118,8 @@ func makeTestFont() (font.Instance, error) {
 		width[cid] = math.Round(origFont.GlyphWidthPDF(origGID))
 		subsetGlyphs = append(subsetGlyphs, origGID)
 	}
+	// measured before the cmap is removed
+	origCapHeight := origFont.CapHeightOrMeasured()
 	origFont.CMapTable = nil
 	origFont.Gdef = nil
 	origFont.Gsub = nil
@@ -131,7 +133,7 @@ func makeTestFont() (font.Instance, error) {
 	qv := 1000 / float64(subsetFont.UnitsPerEm)
 	ascent := math.Round(float64(subsetFont.Ascent) * qv)
 	descent := math.Round(float64(subsetFont.Descent) * qv)
-	capHeight := math.Round(float64(subsetFont.CapHeight) * qv)
+	capHeight := math.Round(float64(origCapHeight) * qv)
 
 	ros := &cid.SystemInfo{
 		Registry:   "Adobe",

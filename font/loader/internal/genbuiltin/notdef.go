@@ -68,7 +68,7 @@ func setNotdefGlyf(f *sfnt.Font) error {
 	if f.IsFixedPitch() {
 		advance = float64(outl.Widths[0])
 	}
-	box := makeNotdefBox(float64(f.UnitsPerEm), advance, float64(f.CapHeight))
+	box := makeNotdefBox(float64(f.UnitsPerEm), advance, float64(f.CapHeightOrMeasured()))
 
 	// TrueType outer contours run clockwise
 	o, i := box.outer, box.inner

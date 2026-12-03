@@ -323,3 +323,41 @@ func TestApplyOperatorOperands(t *testing.T) {
 		t.Errorf("sc with three components: %v", err)
 	}
 }
+
+// TestOperandsOverflow checks cm and re operators whose arithmetic overflows
+// although every operand is finite: a reader drops them, and a writer
+// rejects them.
+func TestOperandsOverflow(t *testing.T) {
+	scale := []pdf.Object{pdf.Real(1e200), pdf.Integer(0), pdf.Integer(0), pdf.Real(1e200), pdf.Integer(0), pdf.Integer(0)}
+	rect := []pdf.Object{pdf.Real(1e308), pdf.Integer(0), pdf.Real(1e308), pdf.Integer(1)}
+	huge := []pdf.Object{pdf.Real(1e308), pdf.Integer(0), pdf.Real(-1e308), pdf.Integer(1)}
+
+	s := NewState(Page, nil)
+	if err := s.ApplyStateChanges(OpTransform, scale); err != nil {
+		t.Fatal(err)
+	}
+	want := s.GState.CTM
+	if err := s.ApplyStateChanges(OpTransform, scale); err != nil {
+		t.Fatal(err)
+	}
+	if s.GState.CTM != want {
+		t.Errorf("overflowing cm gives CTM %v, want %v", s.GState.CTM, want)
+	}
+	if err := s.ApplyOperator(OpTransform, scale); err == nil {
+		t.Error("overflowing cm: got no error")
+	}
+
+	s = NewState(Page, nil)
+	if err := s.ApplyStateChanges(OpRectangle, rect); err != nil {
+		t.Fatal(err)
+	}
+	if s.CurrentObject != ObjPage {
+		t.Errorf("overflowing re moves to %s context", s.CurrentObject)
+	}
+	if err := s.ApplyOperator(OpRectangle, rect); err == nil {
+		t.Error("overflowing re: got no error")
+	}
+	if err := s.ApplyOperator(OpRectangle, huge); err != nil {
+		t.Errorf("re with finite corners: %v", err)
+	}
+}

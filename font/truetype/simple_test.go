@@ -117,8 +117,8 @@ func checkDescriptorMetrics(t *testing.T, fd *font.Descriptor, src *sfnt.Font) {
 	}{
 		{"Ascent", fd.Ascent, math.Round(float64(src.Ascent) * q)},
 		{"Descent", fd.Descent, math.Round(float64(src.Descent) * q)},
-		{"CapHeight", fd.CapHeight, math.Round(float64(src.CapHeight) * q)},
-		{"XHeight", fd.XHeight, math.Round(float64(src.XHeight) * q)},
+		{"CapHeight", fd.CapHeight, math.Round(float64(src.CapHeightOrMeasured()) * q)},
+		{"XHeight", fd.XHeight, math.Round(float64(src.XHeightOrMeasured()) * q)},
 		{"Leading", fd.Leading, math.Round(float64(src.Ascent-src.Descent+src.LineGap) * q)},
 	}
 	for _, tc := range checks {
