@@ -238,6 +238,15 @@ func (s *scanner) readReferenceTail() (Integer, error) {
 	return b, nil
 }
 
+// native converts the result of a typed read to a Native, giving a nil
+// interface value on error.
+func native[T Native](v T, err error) (Native, error) {
+	if err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
 func (s *scanner) ReadObject() (Native, error) {
 	buf, err := s.PeekN(len("false") + len("startxref"))
 	if err != nil {
@@ -260,7 +269,7 @@ func (s *scanner) ReadObject() (Native, error) {
 		s.pos += 5
 		return Boolean(false), nil
 	case buf[0] == '/':
-		return s.ReadName()
+		return native(s.ReadName())
 	case buf[0] >= '0' && buf[0] <= '9', buf[0] == '+', buf[0] == '-', buf[0] == '.':
 		return s.ReadNumber()
 		// It is the caller's responsibility to check whether this is the start
@@ -284,19 +293,19 @@ func (s *scanner) ReadObject() (Native, error) {
 		if !bytes.HasPrefix(buf, []byte("stream")) {
 			return dict, nil
 		}
-		return s.ReadStreamData(dict)
+		return native(s.ReadStreamData(dict))
 	case buf[0] == '(':
 		s.pos++
-		return s.ReadString()
+		return native(s.ReadString())
 	case buf[0] == '<':
 		s.pos++
-		return s.ReadHexString()
+		return native(s.ReadHexString())
 	case buf[0] == '[':
 		if s.scalarOnly {
 			return nil, &MalformedFileError{Err: errors.New("integer expected, got composite object")}
 		}
 		s.pos++
-		return s.ReadArray()
+		return native(s.ReadArray())
 	}
 
 	// A token which is not an object has no value, but the enclosing object
@@ -1072,6 +1081,12 @@ func (s *scanner) ReadStreamData(dict Dict) (stm *Stream, err error) {
 	}
 
 	err = s.SkipString("stream")
+	if err != nil {
+		return nil, err
+	}
+
+	// tolerate spaces or tabs before the EOL; the data starts after it
+	err = s.ScanBytes(func(b byte) bool { return b == ' ' || b == '\t' })
 	if err != nil {
 		return nil, err
 	}

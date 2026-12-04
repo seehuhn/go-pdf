@@ -442,6 +442,54 @@ func TestReadStreamDataBrokenLength(t *testing.T) {
 	}
 }
 
+// TestReadStreamDataSpaceBeforeEOL checks that spaces or tabs between the
+// stream keyword and the EOL marker do not prevent reading the stream.
+func TestReadStreamDataSpaceBeforeEOL(t *testing.T) {
+	for _, eol := range []string{" \n", "\t\r\n", " \t \r", "  \n"} {
+		for _, length := range []string{"5", "99"} {
+			body := "<</Length " + length + ">>stream" + eol + "hello\nendstream\n"
+			s := testScanner(body)
+			obj, err := s.ReadObject()
+			if err != nil {
+				t.Fatalf("%q: %v", body, err)
+			}
+			stm, ok := obj.(*Stream)
+			if !ok {
+				t.Fatalf("%q: got %T, want *Stream", body, obj)
+			}
+			data, err := io.ReadAll(stm.NewReader())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(data) != "hello" {
+				t.Errorf("%q: got %q, want %q", body, data, "hello")
+			}
+		}
+	}
+}
+
+// TestReadObjectErrorIsNil checks that a failed read returns a nil
+// interface value, rather than a typed nil or zero value.
+func TestReadObjectErrorIsNil(t *testing.T) {
+	cases := []string{
+		"(abc",
+		"<12",
+		"[1 2",
+		"<</Length 5>>stream",
+		"<</Length 5>>stream x",
+	}
+	for _, in := range cases {
+		obj, err := testScanner(in).ReadObject()
+		if err == nil {
+			t.Errorf("%q: expected an error", in)
+			continue
+		}
+		if obj != nil {
+			t.Errorf("%q: got %#v with the error, want nil", in, obj)
+		}
+	}
+}
+
 func TestSkipWhiteSpace(t *testing.T) {
 	cases := []string{
 		"",
