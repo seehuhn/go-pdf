@@ -216,18 +216,20 @@ func ExtractSpace(c pdf.Cursor, desc pdf.Object, _ bool) (Space, error) {
 		}
 
 	case FamilyICCBased:
-		var meta *pdf.MetadataStream
-		if ref, ok := d.dict["Metadata"]; ok {
-			meta, err = c.DecodeOptional(ref, pdf.ExtractMetadataStream)
-			if err != nil {
-				d.SetError(err)
-			}
+		arr, _ := d.obj.(pdf.Array)
+		if len(arr) < 2 {
+			d.MarkAsInvalid()
+			break
 		}
-		res, err = ICCBased(d.data, meta)
+		// The profile stream is decoded through c.Decode, which puts its
+		// reference on the cycle-detection path.  This stops an /Alternate
+		// which refers back to the same stream.
+		s, err := c.Decode(arr[1], extractICCSpace)
 		if err != nil {
-			// the profile data has been read, so any error is in the data
-			d.SetError(&pdf.MalformedFileError{Err: err})
+			d.SetError(err)
+			break
 		}
+		res = s.Space
 
 	case FamilyIndexed:
 		if len(d.args) < 3 {
@@ -385,7 +387,6 @@ type decoder struct {
 	name pdf.Name
 	args []pdf.Object
 	dict pdf.Dict
-	data []byte
 	err  error
 }
 
@@ -434,15 +435,6 @@ func newDecoder(c pdf.Cursor, obj pdf.Object) *decoder {
 		case pdf.Dict:
 			d.dict = y
 
-		case *pdf.Stream:
-			d.dict = y.Dict
-			body, err := c.ReadAll(y, limits.MaxICCProfileBytes)
-			if err != nil {
-				d.SetError(err)
-				break
-			}
-			d.data = body
-
 		default:
 			d.args = x
 		}
@@ -452,6 +444,84 @@ func newDecoder(c pdf.Cursor, obj pdf.Object) *decoder {
 	}
 
 	return d
+}
+
+// iccSpace is the colour space described by an ICC profile stream.  The
+// wrapper keeps the results of [extractICCSpace] apart from those of
+// [ExtractSpace] in the cache of [pdf.Cursor.Decode].
+type iccSpace struct {
+	Space
+}
+
+// extractICCSpace decodes the stream argument of an ICCBased colour space.
+// A profile which is not valid or cannot be read is replaced as described
+// at [iccFallback].
+func extractICCSpace(c pdf.Cursor, obj pdf.Object, _ bool) (iccSpace, error) {
+	stm, ok := obj.(*pdf.Stream)
+	if !ok {
+		return iccSpace{}, &pdf.MalformedFileError{
+			Err: fmt.Errorf("ICC profile is %T, want stream", obj),
+		}
+	}
+	dict := stm.Dict
+	data, err := pdf.Optional(c.ReadAll(stm, limits.MaxICCProfileBytes))
+	if err != nil {
+		return iccSpace{}, err
+	}
+
+	var meta *pdf.MetadataStream
+	if ref, ok := dict["Metadata"]; ok {
+		meta, err = c.DecodeOptional(ref, pdf.ExtractMetadataStream)
+		if err != nil {
+			return iccSpace{}, err
+		}
+	}
+
+	space, err := ICCBased(data, meta)
+	if err == nil {
+		return iccSpace{space}, nil
+	}
+
+	fallback, fbErr := iccFallback(c, dict)
+	if fbErr != nil {
+		return iccSpace{}, fbErr
+	}
+	if fallback == nil {
+		return iccSpace{}, &pdf.MalformedFileError{Err: err}
+	}
+	return iccSpace{fallback}, nil
+}
+
+// iccFallback returns the colour space to use for an ICCBased colour space
+// whose profile is unusable, because the data is not a valid profile or
+// cannot be read: the alternate space if there is a valid one
+// with N components, and otherwise the device space for N components.
+// The result is nil if N is not valid.
+func iccFallback(c pdf.Cursor, dict pdf.Dict) (Space, error) {
+	n, err := pdf.Optional(c.Integer(dict["N"]))
+	if err != nil {
+		return nil, err
+	}
+	if n != 1 && n != 3 && n != 4 {
+		return nil, nil
+	}
+
+	alt, err := c.DecodeOptional(dict["Alternate"], ExtractSpace)
+	if err != nil {
+		return nil, err
+	}
+	if alt != nil && !IsPattern(alt) && alt.Channels() == int(n) {
+		return alt, nil
+	}
+
+	switch n {
+	case 1:
+		return spaceDeviceGray{}, nil
+	case 3:
+		return spaceDeviceRGB{}, nil
+	default:
+		return spaceDeviceCMYK{}, nil
+	}
 }
 
 func (d *decoder) SetError(err error) {

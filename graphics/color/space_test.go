@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"fmt"
 	stdcolor "image/color"
+	"maps"
 	"math"
 	"slices"
 	"testing"
@@ -237,22 +238,193 @@ func TestExtractSpaceMalformedSeparationDeviceN(t *testing.T) {
 	}
 }
 
-// TestExtractSpaceBadICCProfile verifies that an ICC profile which cannot
-// be parsed makes the colour space malformed, not a read error.
+// TestExtractSpaceBadICCProfile verifies that an ICCBased colour space is
+// still usable if the profile data cannot be parsed, with or without an
+// alternate space.
 func TestExtractSpaceBadICCProfile(t *testing.T) {
+	tests := []struct {
+		name string
+		dict pdf.Dict
+	}{
+		{"gray", pdf.Dict{"N": pdf.Integer(1)}},
+		{"rgb", pdf.Dict{"N": pdf.Integer(3)}},
+		{"cmyk", pdf.Dict{"N": pdf.Integer(4)}},
+		{"alternate", pdf.Dict{"N": pdf.Integer(3), "Alternate": pdf.Name("DeviceRGB")}},
+		{
+			"alternate with wrong channel count",
+			pdf.Dict{"N": pdf.Integer(3), "Alternate": pdf.Name("DeviceGray")},
+		},
+	}
+	for _, tc := range tests {
+		for _, data := range []string{"", "not an ICC profile"} {
+			name := tc.name + "/empty"
+			if data != "" {
+				name = tc.name + "/junk"
+			}
+			t.Run(name, func(t *testing.T) {
+				w, _ := memfile.NewPDFWriter(t, pdf.V2_0, nil)
+				ref := w.Alloc()
+				stm, err := w.OpenStream(ref, tc.dict)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := stm.Write([]byte(data)); err != nil {
+					t.Fatal(err)
+				}
+				if err := stm.Close(); err != nil {
+					t.Fatal(err)
+				}
+
+				obj := pdf.Array{pdf.Name("ICCBased"), ref}
+				got, err := ExtractSpace(pdf.CursorAt(pdf.NewExtractor(w), nil), obj, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if n := int(tc.dict["N"].(pdf.Integer)); got.Channels() != n {
+					t.Errorf("got %d channels, want %d", got.Channels(), n)
+				}
+
+				// read-write-read cycle
+				rm := pdf.NewResourceManager(w)
+				enc, err := rm.Embed(got)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got2, err := ExtractSpace(pdf.CursorAt(pdf.NewExtractor(w), nil), enc, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !SpacesEqual(got, got2) {
+					t.Errorf("round trip changed the space: %v", got2)
+				}
+			})
+		}
+	}
+}
+
+// TestExtractSpaceUnreadableICCProfile verifies that an ICCBased colour
+// space is still usable if the profile data cannot be read: because it is
+// stored in an external file which is not available, or because the stream
+// data is corrupt.
+func TestExtractSpaceUnreadableICCProfile(t *testing.T) {
+	tests := []struct {
+		name string
+		dict pdf.Dict
+	}{
+		{"external", pdf.Dict{"F": pdf.String("missing.icc")}},
+		{"corrupt", pdf.Dict{"Filter": pdf.Name("FlateDecode")}},
+	}
+	for _, tc := range tests {
+		for _, n := range []int{1, 3, 4} {
+			t.Run(fmt.Sprintf("%s/%d", tc.name, n), func(t *testing.T) {
+				w, _ := memfile.NewPDFWriter(t, pdf.V2_0, nil)
+				ref := w.Alloc()
+				dict := maps.Clone(tc.dict)
+				dict["N"] = pdf.Integer(n)
+				err := w.Put(ref, pdf.NewStream(dict, []byte("not flate data")))
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				obj := pdf.Array{pdf.Name("ICCBased"), ref}
+				got, err := ExtractSpace(pdf.CursorAt(pdf.NewExtractor(w), nil), obj, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.Channels() != n {
+					t.Errorf("got %d channels, want %d", got.Channels(), n)
+				}
+
+				// read-write-read cycle
+				rm := pdf.NewResourceManager(w)
+				enc, err := rm.Embed(got)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got2, err := ExtractSpace(pdf.CursorAt(pdf.NewExtractor(w), nil), enc, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !SpacesEqual(got, got2) {
+					t.Errorf("round trip changed the space: %v", got2)
+				}
+			})
+		}
+	}
+}
+
+// TestExtractSpaceICCAlternateCycle verifies that an unusable ICC profile
+// whose /Alternate refers back to the same profile stream is read without
+// unbounded recursion.
+func TestExtractSpaceICCAlternateCycle(t *testing.T) {
+	for _, indirect := range []bool{false, true} {
+		t.Run(fmt.Sprintf("indirect=%t", indirect), func(t *testing.T) {
+			w, _ := memfile.NewPDFWriter(t, pdf.V2_0, nil)
+			ref := w.Alloc()
+			var obj pdf.Object = pdf.Array{pdf.Name("ICCBased"), ref}
+			if indirect {
+				arrRef := w.Alloc()
+				if err := w.Put(arrRef, obj); err != nil {
+					t.Fatal(err)
+				}
+				obj = arrRef
+			}
+			dict := pdf.Dict{"N": pdf.Integer(3), "Alternate": obj}
+			err := w.Put(ref, pdf.NewStream(dict, []byte("not an ICC profile")))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := ExtractSpace(pdf.CursorAt(pdf.NewExtractor(w), nil), obj, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// read-write-read cycle
+			rm := pdf.NewResourceManager(w)
+			enc, err := rm.Embed(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got2, err := ExtractSpace(pdf.CursorAt(pdf.NewExtractor(w), nil), enc, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !SpacesEqual(got, got2) {
+				t.Errorf("round trip changed the space: %v", got2)
+			}
+		})
+	}
+}
+
+// TestExtractSpaceICCDict verifies that an ICCBased colour space whose
+// argument is a dictionary instead of a stream is malformed, even if the
+// dictionary has a valid N.
+func TestExtractSpaceICCDict(t *testing.T) {
 	w, _ := memfile.NewPDFWriter(t, pdf.V2_0, nil)
 	ref := w.Alloc()
-	stm, err := w.OpenStream(ref, pdf.Dict{"N": pdf.Integer(3)})
+	err := w.Put(ref, pdf.Dict{"N": pdf.Integer(3), "Alternate": pdf.Name("DeviceRGB")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := stm.Write([]byte("not an ICC profile")); err != nil {
+	_, err = ExtractSpace(pdf.CursorAt(pdf.NewExtractor(w), nil), pdf.Array{pdf.Name("ICCBased"), ref}, false)
+	if !pdf.IsMalformed(err) {
+		t.Errorf("got %v, want malformed error", err)
+	}
+}
+
+// TestExtractSpaceBadICCProfileInvalidN verifies that an unusable ICC
+// profile whose N is not 1, 3 or 4 makes the colour space malformed.
+func TestExtractSpaceBadICCProfileInvalidN(t *testing.T) {
+	w, _ := memfile.NewPDFWriter(t, pdf.V2_0, nil)
+	ref := w.Alloc()
+	stm, err := w.OpenStream(ref, pdf.Dict{"N": pdf.Integer(2)})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := stm.Close(); err != nil {
 		t.Fatal(err)
 	}
-
 	_, err = ExtractSpace(pdf.CursorAt(pdf.NewExtractor(w), nil), pdf.Array{pdf.Name("ICCBased"), ref}, false)
 	if !pdf.IsMalformed(err) {
 		t.Errorf("got %v, want malformed error", err)
