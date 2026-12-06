@@ -10,8 +10,10 @@
 //
 // The transformation:
 //
-//   - normalizes fonts so that renderers do not have to interpret unusual
-//     font constructions (see the font policy in [Write]);
+//   - converts embedded simple TrueType fonts to composite CIDFontType2
+//     fonts with Identity-H encoding, so that renderers do not have to
+//     resolve simple-font codes to glyphs, which some do incorrectly; other
+//     fonts are copied unchanged;
 //   - removes the content of optional-content groups that are switched off,
 //     and drops the optional-content machinery entirely;
 //   - flattens printable annotations into page content, synthesizing an
@@ -20,6 +22,8 @@
 //     on their own;
 //   - strips tagged-PDF structure, metadata, navigation, and other data that
 //     does not affect the printed marks;
+//   - copies stream data held in external files into the output, where
+//     the data is available;
 //   - writes a fresh, unencrypted document.
 //
 // The package is platform-independent; it knows nothing about any particular

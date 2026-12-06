@@ -24,6 +24,18 @@ var keepFormKeys = []pdf.Name{
 	"Group",
 }
 
+// tiling pattern dictionary keys that are carried over verbatim.
+// Content-defining keys are rewritten, Resources is converted, BBox and Matrix
+// are written as decoded, and everything else is dropped.
+var keepPatternKeys = []pdf.Name{
+	"Type",
+	"PatternType",
+	"PaintType",
+	"TilingType",
+	"XStep",
+	"YStep",
+}
+
 // convertResources builds a print-safe resource dictionary: form XObjects and
 // tiling patterns are rewritten so their content is transformed too, images
 // and other resources are copied unchanged.  A nil or non-dictionary argument
@@ -148,16 +160,8 @@ func (c *converter) buildFormAt(outRef pdf.Reference, stm *pdf.Stream, depth int
 	}
 
 	dict := pdf.Dict{"Type": pdf.Name("XObject")}
-	for _, key := range keepFormKeys {
-		nv, ok := stm.Dict[key].(pdf.Native)
-		if !ok {
-			continue
-		}
-		cv, err := c.copy.Copy(nv)
-		if err != nil {
-			return 0, err
-		}
-		dict[key] = cv
+	if err := c.copyKeys(dict, stm.Dict, keepFormKeys); err != nil {
+		return 0, err
 	}
 	if err := c.normalizeBBoxMatrix(dict, stm.Dict); err != nil {
 		return 0, err
@@ -244,23 +248,9 @@ func (c *converter) buildPatternAt(outRef pdf.Reference, stm *pdf.Stream, depth 
 		return 0, err
 	}
 
-	// sorted: copying a value allocates an object number
 	dict := pdf.Dict{}
-	for _, key := range stm.Dict.SortedKeys() {
-		val := stm.Dict[key]
-		switch key {
-		case "Length", "Filter", "DecodeParms", "Resources":
-			continue
-		}
-		nv, ok := val.(pdf.Native)
-		if !ok {
-			continue
-		}
-		cv, err := c.copy.Copy(nv)
-		if err != nil {
-			return 0, err
-		}
-		dict[key] = cv
+	if err := c.copyKeys(dict, stm.Dict, keepPatternKeys); err != nil {
+		return 0, err
 	}
 	if err := c.normalizeBBoxMatrix(dict, stm.Dict); err != nil {
 		return 0, err
@@ -310,6 +300,23 @@ func (c *converter) normalizeBBoxMatrix(dict, src pdf.Dict) error {
 			pdf.Number(m[0]), pdf.Number(m[1]), pdf.Number(m[2]),
 			pdf.Number(m[3]), pdf.Number(m[4]), pdf.Number(m[5]),
 		}
+	}
+	return nil
+}
+
+// copyKeys copies the entries of src which have one of the given keys into
+// dst, translating references to the output file.
+func (c *converter) copyKeys(dst, src pdf.Dict, keys []pdf.Name) error {
+	for _, key := range keys {
+		nv, ok := src[key].(pdf.Native)
+		if !ok {
+			continue
+		}
+		cv, err := c.copy.Copy(nv)
+		if err != nil {
+			return err
+		}
+		dst[key] = cv
 	}
 	return nil
 }

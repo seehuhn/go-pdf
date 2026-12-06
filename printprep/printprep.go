@@ -54,6 +54,13 @@ var keepPageKeys = []pdf.Name{
 
 // Write reads the document from r and writes a print-safe, unencrypted
 // simplification to w.
+//
+// Stream data which the source stores in an external file is loaded via the
+// [pdf.ExternalFiles] that r was opened with and stored in the output.  A
+// copied stream whose external data is not available keeps its reference to
+// the external file, see [pdf.WriterOptions.InlineExternal].  Content
+// streams, form XObjects and tiling patterns are rewritten and hold whatever
+// content could be read.
 func Write(w io.Writer, r *pdf.Reader, opts *Options) error {
 	if opts == nil {
 		opts = &Options{}
@@ -64,7 +71,9 @@ func Write(w io.Writer, r *pdf.Reader, opts *Options) error {
 	// safe since PDF 1.x is additive
 	version := max(r.GetMeta().Version, pdf.V1_3)
 
-	out, err := pdf.NewWriter(w, version, nil)
+	// a print system cannot be expected to find the files which the source
+	// refers to, so the output holds all stream data itself
+	out, err := pdf.NewWriter(w, version, &pdf.WriterOptions{InlineExternal: true})
 	if err != nil {
 		return err
 	}

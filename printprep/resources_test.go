@@ -5,8 +5,11 @@ package printprep
 
 import (
 	"bytes"
+	"errors"
 	"io"
+	"strings"
 	"testing"
+	"testing/fstest"
 
 	"seehuhn.de/go/geom/matrix"
 	"seehuhn.de/go/pdf"
@@ -18,6 +21,15 @@ import (
 // resource category of the first output page, together with a cursor for
 // resolving its entries.
 func outResStream(t *testing.T, data []byte, category, name pdf.Name) (pdf.Dict, pdf.Cursor) {
+	t.Helper()
+	stm, cur := outResStreamObj(t, data, category, name)
+	return stm.Dict, cur
+}
+
+// outResStreamObj returns the named stream in the given resource category
+// of the first output page, together with a cursor for reading it.  The
+// output is read without access to external files.
+func outResStreamObj(t *testing.T, data []byte, category, name pdf.Name) (*pdf.Stream, pdf.Cursor) {
 	t.Helper()
 	rr, err := pdf.NewReader(bytes.NewReader(data), int64(len(data)), nil)
 	if err != nil {
@@ -43,7 +55,7 @@ func outResStream(t *testing.T, data []byte, category, name pdf.Name) (pdf.Dict,
 	if stm == nil {
 		t.Fatalf("%s %s not in output", category, name)
 	}
-	return stm.Dict, cur
+	return stm, cur
 }
 
 // TestFormEntriesNormalized checks that the /BBox and /Matrix of a rewritten
@@ -443,6 +455,143 @@ func TestPatternEntriesNormalized(t *testing.T) {
 			}
 			if got := dict["YStep"]; got != pdf.Integer(20) {
 				t.Errorf("output /YStep = %v, want 20", got)
+			}
+		})
+	}
+}
+
+// TestExternalDataInlined checks that stream data which the source keeps in
+// external files is stored in the output, both for a stream which is copied
+// (an image) and for one which is rewritten (a tiling pattern).  Where the
+// data is unavailable, the copied stream keeps its reference to the external
+// file, and the rewritten one has no content.
+func TestExternalDataInlined(t *testing.T) {
+	pixels := []byte{0x00, 0x55, 0xaa, 0xff}
+	var packed bytes.Buffer
+	zw, err := pdf.NewFilterWriter(&packed, pdf.V1_7, pdf.FilterFlate{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := zw.Write(pixels); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	const patBody = "1 0 0 rg 0 0 40 20 re f\n"
+	fsys := fstest.MapFS{
+		"image.bin":   {Data: packed.Bytes()},
+		"pattern.bin": {Data: []byte(patBody)},
+	}
+
+	w, buf := memfile.NewPDFWriter(t, pdf.V1_7, nil)
+	imgRef, patRef := w.Alloc(), w.Alloc()
+	err = w.Put(imgRef, pdf.NewStream(pdf.Dict{
+		"Type":             pdf.Name("XObject"),
+		"Subtype":          pdf.Name("Image"),
+		"Width":            pdf.Integer(2),
+		"Height":           pdf.Integer(2),
+		"ColorSpace":       pdf.Name("DeviceGray"),
+		"BitsPerComponent": pdf.Integer(8),
+		"F":                pdf.String("image.bin"),
+		"FFilter":          pdf.Name("FlateDecode"),
+	}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = w.Put(patRef, pdf.NewStream(pdf.Dict{
+		"Type":        pdf.Name("Pattern"),
+		"PatternType": pdf.Integer(1),
+		"PaintType":   pdf.Integer(1),
+		"TilingType":  pdf.Integer(1),
+		"BBox":        pdf.Array{pdf.Integer(0), pdf.Integer(0), pdf.Integer(40), pdf.Integer(20)},
+		"XStep":       pdf.Integer(40),
+		"YStep":       pdf.Integer(20),
+		"F":           pdf.String("pattern.bin"),
+	}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	contentRef := w.Alloc()
+	cstm, err := w.OpenStream(contentRef, pdf.Dict{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.WriteString(cstm, "q /Pattern cs /P0 scn 0 0 100 100 re f Q\n")
+	io.WriteString(cstm, "q 50 0 0 50 100 100 cm /Im0 Do Q\n")
+	if err := cstm.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	pageRef, pagesRef := w.Alloc(), w.Alloc()
+	w.Put(pageRef, pdf.Dict{
+		"Type": pdf.Name("Page"), "Parent": pagesRef,
+		"MediaBox": pdf.Array{pdf.Integer(0), pdf.Integer(0), pdf.Integer(300), pdf.Integer(300)},
+		"Contents": contentRef,
+		"Resources": pdf.Dict{
+			"Pattern": pdf.Dict{"P0": patRef},
+			"XObject": pdf.Dict{"Im0": imgRef},
+		},
+	})
+	w.Put(pagesRef, pdf.Dict{"Type": pdf.Name("Pages"), "Kids": pdf.Array{pageRef}, "Count": pdf.Integer(1)})
+	w.GetMeta().Catalog.Pages = pagesRef
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name      string
+		ext       pdf.ExternalFiles
+		wantImage []byte // nil if the image keeps its /F entry
+		wantPat   bool   // whether the pattern content is in the output
+	}{
+		{"available", pdf.FSExternalFiles(fsys), pixels, true},
+		{"unavailable", nil, nil, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			opt := &pdf.ReaderOptions{ExternalFiles: tc.ext}
+			r, err := pdf.NewReader(buf, int64(len(buf.Data)), opt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			if err := Write(&out, r, nil); err != nil {
+				t.Fatal(err)
+			}
+
+			img, cur := outResStreamObj(t, out.Bytes(), "XObject", "Im0")
+			pat, patCur := outResStreamObj(t, out.Bytes(), "Pattern", "P0")
+			if pat.Dict["F"] != nil {
+				t.Error("rewritten pattern has /F entry")
+			}
+
+			gotImage, err := cur.ReadAll(img, 1<<20)
+			if tc.wantImage == nil {
+				if img.Dict["F"] == nil {
+					t.Error("image lost its /F entry")
+				}
+				if !errors.Is(err, pdf.ErrExternalUnavailable) {
+					t.Errorf("image data: got error %v, want unavailable", err)
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if img.Dict["F"] != nil {
+					t.Error("inlined image has /F entry")
+				}
+				if !bytes.Equal(gotImage, tc.wantImage) {
+					t.Errorf("image data: got %x, want %x", gotImage, tc.wantImage)
+				}
+			}
+			gotPat, err := patCur.ReadAll(pat, 1<<20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(string(gotPat), "40 20 re"); got != tc.wantPat {
+				t.Errorf("pattern content %q: has body %t, want %t", gotPat, got, tc.wantPat)
 			}
 		})
 	}
