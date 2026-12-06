@@ -1122,13 +1122,13 @@ func validateFlateLZW(v Version, p FlatePredictor, colors, bpc, columns int) err
 	}
 	usingPredictor := p != 0 && p != FlatePredictorNone
 	if !usingPredictor && colors != 0 {
-		return fmt.Errorf("Colors=%d requires a predictor with colour components", colors)
+		return fmt.Errorf("/Colors %d requires a predictor with colour components", colors)
 	}
 	if !usingPredictor && bpc != 0 {
-		return fmt.Errorf("BitsPerComponent=%d requires a predictor", bpc)
+		return fmt.Errorf("/BitsPerComponent %d requires a predictor", bpc)
 	}
 	if !usingPredictor && columns != 0 {
-		return fmt.Errorf("Columns=%d requires a predictor", columns)
+		return fmt.Errorf("/Columns %d requires a predictor", columns)
 	}
 	if usingPredictor {
 		if colors != 0 {
@@ -1291,7 +1291,7 @@ func predictParams(p FlatePredictor, colors, bpc, columns int) *predict.Params {
 
 const maxInt = int(^uint(0) >> 1)
 
-// withDummyClose turns and io.Writer into an io.WriteCloser.
+// withDummyClose turns an io.Writer into an io.WriteCloser.
 type withDummyClose struct {
 	io.Writer
 }
@@ -1371,13 +1371,30 @@ func filterChain(streamDict Dict) ([]Object, []Dict) {
 // in the most compact form, replacing an abbreviated /DP entry.  The
 // slices allNames and allParms must have equal length.
 func setFilterChain(streamDict Dict, allNames []Object, allParms []Dict) {
+	filter, parms := compactFilterChain(allNames, allParms)
+	delete(streamDict, "Filter")
+	delete(streamDict, "DecodeParms")
+	delete(streamDict, "DP")
+	if filter != nil {
+		streamDict["Filter"] = filter
+	}
+	if parms != nil {
+		streamDict["DecodeParms"] = parms
+	}
+}
+
+// compactFilterChain returns the values of a filter entry (/Filter or
+// /FFilter) and of the matching decode parameters entry for the given filter
+// chain, in the most compact form.  A value is nil where the entry is not
+// needed.  The slices allNames and allParms must have equal length.
+func compactFilterChain(allNames []Object, allParms []Dict) (filter, parms Object) {
 	switch len(allNames) {
 	case 0:
-		delete(streamDict, "Filter")
+		return nil, nil
 	case 1:
-		streamDict["Filter"] = allNames[0]
+		filter = allNames[0]
 	default:
-		streamDict["Filter"] = Array(allNames)
+		filter = Array(allNames)
 	}
 
 	needsParms := false
@@ -1387,15 +1404,11 @@ func setFilterChain(streamDict Dict, allNames []Object, allParms []Dict) {
 			break
 		}
 	}
-
-	delete(streamDict, "DecodeParms")
-	delete(streamDict, "DP")
 	if !needsParms {
-		return
+		return filter, nil
 	}
 	if len(allParms) == 1 {
-		streamDict["DecodeParms"] = allParms[0]
-		return
+		return filter, allParms[0]
 	}
 	arr := make(Array, len(allParms))
 	for i, d := range allParms {
@@ -1403,7 +1416,35 @@ func setFilterChain(streamDict Dict, allNames []Object, allParms []Dict) {
 			arr[i] = d
 		}
 	}
-	streamDict["DecodeParms"] = arr
+	return filter, arr
+}
+
+// NewFilterWriter returns a writer which encodes the data written to it with
+// the given filters and writes the result to w.  The argument v is the PDF
+// version of the file which refers to the data.
+//
+// Filters are specified in order from outermost to innermost, as for
+// [Writer.OpenStream].  A stream which lists the same filters decodes the
+// output to the data written.
+//
+// The returned writer must be closed to complete the encoded data.  Closing
+// it does not close w.
+func NewFilterWriter(w io.Writer, v Version, filters ...Filter) (io.WriteCloser, error) {
+	return encodeFilters(v, withDummyClose{w}, filters)
+}
+
+// encodeFilters returns a writer which encodes data with the given filters,
+// listed from outermost to innermost, and writes the result to w.  Closing
+// the returned writer closes w.
+func encodeFilters(v Version, w io.WriteCloser, filters []Filter) (io.WriteCloser, error) {
+	for _, filter := range filters {
+		var err error
+		w, err = filter.Encode(v, w)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return w, nil
 }
 
 // asMalformedFilter reclassifies the result of a Filter.Decode call.

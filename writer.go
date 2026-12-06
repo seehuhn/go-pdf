@@ -989,12 +989,10 @@ func (w *Writer) openStream(ref Reference, dict Dict, embeddedFile bool, filters
 		return nil, fmt.Errorf("Writer.OpenStream: /Length is %T, want Integer", lengthObj)
 	}
 
-	err = w.setXRef(ref, &xRefEntry{Pos: w.w.pos, Generation: ref.Generation()})
-	if err != nil {
-		return nil, fmt.Errorf("Writer.OpenStream: %w", err)
-	}
-	w.w.startObject(ref, w.unencrypted[ref])
-
+	// The encoders are set up before the object is registered, so that a
+	// failure leaves the writer as it was.  Setting up may already write
+	// to streamWriter (the AES IV), but streamWriter holds back all output
+	// until after OpenStream has returned.
 	var streamBody io.WriteCloser = &streamWriter{
 		parent:     w,
 		streamDict: streamDict,
@@ -1012,17 +1010,24 @@ func (w *Writer) openStream(ref Reference, dict Dict, embeddedFile bool, filters
 		}
 	}
 
-	// Crypt filters are applied by the encryption wrap above; their
-	// Encode methods refuse to run.
-	for _, filter := range filters {
-		if _, isCrypt := filter.(CryptFilter); isCrypt {
-			continue
-		}
-		streamBody, err = filter.Encode(w.meta.Version, streamBody)
-		if err != nil {
-			return nil, err
+	// A Crypt filter, which can only come first, is applied by the
+	// encryption wrap above; its Encode method refuses to run.
+	encoders := filters
+	if len(encoders) > 0 {
+		if _, isCrypt := encoders[0].(CryptFilter); isCrypt {
+			encoders = encoders[1:]
 		}
 	}
+	streamBody, err = encodeFilters(w.meta.Version, streamBody, encoders)
+	if err != nil {
+		return nil, err
+	}
+
+	err = w.setXRef(ref, &xRefEntry{Pos: w.w.pos, Generation: ref.Generation()})
+	if err != nil {
+		return nil, fmt.Errorf("Writer.OpenStream: %w", err)
+	}
+	w.w.startObject(ref, w.unencrypted[ref])
 	insertFilters(streamDict, names, allParms)
 
 	w.inStream = true

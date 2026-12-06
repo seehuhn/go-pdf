@@ -20,7 +20,6 @@ package main
 import (
 	"bytes"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 
@@ -249,11 +248,21 @@ func (m *chainImage) Embed(rm *pdf.EmbedHelper) (pdf.Native, error) {
 		"BitsPerComponent": pdf.Integer(1),
 	}
 
-	// OpenStream refuses to repeat a filter in a chain, so the chain is
-	// applied by hand and recorded in the dict.
+	// OpenStream refuses to repeat a filter in a chain, so the data is
+	// encoded here and the chain is recorded in the dict.
 	v := pdf.GetVersion(rm.Out())
 	var buf bytes.Buffer
-	var w io.WriteCloser = nopCloser{&buf}
+	w, err := pdf.NewFilterWriter(&buf, v, m.filters...)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := w.Write(m.pixels); err != nil {
+		return nil, err
+	}
+	if err := w.Close(); err != nil {
+		return nil, err
+	}
+
 	var names pdf.Array
 	var parms pdf.Array
 	hasParms := false
@@ -269,16 +278,6 @@ func (m *chainImage) Embed(rm *pdf.EmbedHelper) (pdf.Native, error) {
 		} else {
 			parms = append(parms, nil)
 		}
-		w, err = f.Encode(v, w)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if _, err := w.Write(m.pixels); err != nil {
-		return nil, err
-	}
-	if err := w.Close(); err != nil {
-		return nil, err
 	}
 	if len(names) > 0 {
 		dict["Filter"] = names
@@ -300,7 +299,3 @@ func (m *chainImage) Embed(rm *pdf.EmbedHelper) (pdf.Native, error) {
 	}
 	return ref, nil
 }
-
-type nopCloser struct{ io.Writer }
-
-func (nopCloser) Close() error { return nil }

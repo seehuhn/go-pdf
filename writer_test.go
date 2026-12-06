@@ -5,6 +5,7 @@ package pdf
 
 import (
 	"bytes"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -349,5 +350,84 @@ func TestWriterGeneration(t *testing.T) {
 	}
 	if err := w.Put(NewReference(52, 0), Integer(1)); err != nil {
 		t.Error(err)
+	}
+}
+
+// TestOpenStreamEncodeFailure checks that an OpenStream call which fails
+// because a filter cannot encode leaves the writer unchanged: the reference
+// can be used again, and the file reads back correctly.
+func TestOpenStreamEncodeFailure(t *testing.T) {
+	for _, encrypted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("encrypted=%t", encrypted), func(t *testing.T) {
+			var opt *WriterOptions
+			if encrypted {
+				opt = &WriterOptions{OwnerPassword: "test"}
+			}
+			out := &bytes.Buffer{}
+			w, err := NewWriter(out, V1_7, opt)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			ref := w.Alloc()
+			if _, err := w.OpenStream(ref, nil, FilterJPX{}); err == nil {
+				t.Fatal("JPXDecode: expected an error")
+			}
+
+			// an object written in between must not take the place of ref
+			other := w.Alloc()
+			if err := w.Put(other, Integer(42)); err != nil {
+				t.Fatal(err)
+			}
+
+			data := []byte("stream data")
+			stm, err := w.OpenStream(ref, nil, FilterFlate{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := stm.Write(data); err != nil {
+				t.Fatal(err)
+			}
+			if err := stm.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			pages := w.Alloc()
+			w.GetMeta().Catalog.Pages = pages
+			err = w.Put(pages, Dict{"Type": Name("Pages"), "Kids": Array{}, "Count": Integer(0)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			r, err := NewReader(bytes.NewReader(out.Bytes()), int64(out.Len()), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			obj, err := r.Get(other, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if obj != Integer(42) {
+				t.Errorf("got %v, want 42", obj)
+			}
+			obj, err = r.Get(ref, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, ok := obj.(*Stream)
+			if !ok {
+				t.Fatalf("got %T, want *Stream", obj)
+			}
+			got, err := ReadAll(r, nil, s, 1024)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, data) {
+				t.Errorf("got %q, want %q", got, data)
+			}
+		})
 	}
 }

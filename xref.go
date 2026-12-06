@@ -907,7 +907,7 @@ func (w *Writer) writeXRefStream(xRefDict Dict) error {
 		Columns:   1 + w2 + w3,
 	}
 	xRefBuf := &bytes.Buffer{}
-	wxRaw, err := filter.Encode(w.meta.Version, withDummyClose{xRefBuf})
+	wxRaw, err := encodeFilters(w.meta.Version, withDummyClose{xRefBuf}, []Filter{filter})
 	if err != nil {
 		return err
 	}

@@ -859,3 +859,71 @@ func TestStripLeadingCryptDP(t *testing.T) {
 		t.Errorf("wrong stream dict (-want +got):\n%s", diff)
 	}
 }
+
+// closeCounter counts the calls to Close.
+type closeCounter struct {
+	bytes.Buffer
+	closed int
+}
+
+func (c *closeCounter) Close() error {
+	c.closed++
+	return nil
+}
+
+// TestNewFilterWriter checks that the data written through NewFilterWriter
+// is decoded by a stream with the same filter chain, and that the underlying
+// writer is left open.
+func TestNewFilterWriter(t *testing.T) {
+	plain := bytes.Repeat([]byte("filter writer test data "), 20)
+	chains := [][]Filter{
+		nil,
+		{FilterASCII85{}},
+		{FilterASCIIHex{}, FilterFlate{Predictor: FlatePredictorPNGSub, Columns: 8}},
+		{FilterRunLength{}, FilterLZW{}, FilterFlate{}},
+	}
+	for i, filters := range chains {
+		out := &closeCounter{}
+		w, err := NewFilterWriter(out, V1_7, filters...)
+		if err != nil {
+			t.Fatalf("%d: %v", i, err)
+		}
+		if _, err := w.Write(plain); err != nil {
+			t.Fatalf("%d: %v", i, err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatalf("%d: %v", i, err)
+		}
+		if out.closed != 0 {
+			t.Errorf("%d: underlying writer closed", i)
+		}
+
+		var names Array
+		var parms Array
+		for _, f := range filters {
+			name, p, err := f.Info(V1_7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			names = append(names, name)
+			if len(p) > 0 {
+				parms = append(parms, p)
+			} else {
+				parms = append(parms, nil)
+			}
+		}
+		stm := NewStream(Dict{"Filter": names, "DecodeParms": parms}, out.Bytes())
+		got, err := ReadAll(mockGetter, nil, stm, int64(len(plain)))
+		if err != nil {
+			t.Fatalf("%d: %v", i, err)
+		}
+		if !bytes.Equal(got, plain) {
+			t.Errorf("%d: decoded data differs from input", i)
+		}
+	}
+
+	// a filter which cannot encode
+	if _, err := NewFilterWriter(&bytes.Buffer{}, V2_0, FilterJPX{}); err == nil {
+		t.Error("JPXDecode: expected an error")
+	}
+}
