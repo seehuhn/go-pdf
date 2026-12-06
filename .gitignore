@@ -2,3 +2,4 @@
 .vscode
 *.pdf
 /debug/
+/viewer-tests/*/external/movie.mp4

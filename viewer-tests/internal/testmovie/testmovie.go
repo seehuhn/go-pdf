@@ -14,7 +14,10 @@
 // ffmpeg command-line tool.
 package testmovie
 
-import _ "embed"
+import (
+	_ "embed"
+	"os"
+)
 
 //go:embed movie.mp4
 var movieData []byte
@@ -23,4 +26,10 @@ var movieData []byte
 // must not be modified.
 func Data() []byte {
 	return movieData
+}
+
+// WriteFile writes the test movie to the file name, replacing any existing
+// file of that name.
+func WriteFile(name string) error {
+	return os.WriteFile(name, movieData, 0o644)
 }

@@ -8,10 +8,9 @@
 //
 // Clicking the area plays the movie in place with the player's controller
 // UI; the buttons below exercise the operation codes, all targeting the
-// screen annotation through the action's AN entry.  Open test.pdf from
-// within this directory, where the committed symlink movie.mp4 points at
-// the shared clip.  The page layout is shared with the three sibling
-// tests; see viewer-tests/internal/moviepage.
+// screen annotation through the action's AN entry.  Next to test.pdf, the
+// program writes movie.mp4, a copy of the shared clip.  The page layout is
+// shared with the three sibling tests; see viewer-tests/internal/moviepage.
 package main
 
 import (
@@ -24,6 +23,7 @@ import (
 	"seehuhn.de/go/pdf/media"
 	"seehuhn.de/go/pdf/optional"
 	"seehuhn.de/go/pdf/viewer-tests/internal/moviepage"
+	"seehuhn.de/go/pdf/viewer-tests/internal/testmovie"
 )
 
 const (
@@ -47,6 +47,10 @@ var buttons = []struct {
 
 func main() {
 	if err := createDocument("test.pdf"); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+	if err := testmovie.WriteFile("movie.mp4"); err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
 	}

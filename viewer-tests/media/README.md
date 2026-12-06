@@ -18,9 +18,11 @@ playback is smooth, in sync, and whether each button has an effect.
 - **embedded/** — the movie is embedded in the PDF as an `/EF` file
   specification inside the rendition's media clip.
 - **external/** — the media clip names `movie.mp4` relative to the PDF,
-  with no embedded data.  The committed symlink `movie.mp4` points at the
-  shared copy in `../internal/testmovie`, so opening `test.pdf` from
-  within this directory gives the viewer a fair chance of resolving it.
+  with no embedded data.  Running the program also writes `movie.mp4`
+  next to `test.pdf`, as a copy of the shared clip in
+  `../internal/testmovie`.  It is a regular file rather than a symbolic
+  link, because a viewer may refuse to follow a link which leads out of
+  the PDF's directory.
 
 Renditions are sparsely implemented outside Adobe Acrobat: many viewers
 ignore Screen annotations entirely, or play only embedded data.  The point

@@ -14,9 +14,11 @@ of page geometry.
 - **embedded/** — the movie is embedded in the PDF as an `/EF` file
   specification; every conformant viewer has the bytes.
 - **external/** — the file specification names `movie.mp4` relative to the
-  PDF, with no embedded data.  The committed symlink `movie.mp4` points at
-  the shared copy in `../internal/testmovie`, so opening `test.pdf` from
-  within this directory gives the viewer a fair chance of resolving it.
+  PDF, with no embedded data.  Running the program also writes
+  `movie.mp4` next to `test.pdf`, as a copy of the shared clip in
+  `../internal/testmovie`.  It is a regular file rather than a symbolic
+  link, because a viewer may refuse to follow a link which leads out of
+  the PDF's directory.
 
 Movie support is rare outside Adobe's viewers; the point of the survey is
 to record which viewers still honour the annotation at all, and whether
