@@ -70,6 +70,18 @@ type WriterOptions struct {
 	// [PutExternalStream].  If ExternalFiles is nil, external files are
 	// unavailable.
 	ExternalFiles ExternalFiles
+
+	// If InlineExternal is set, a [Copier] into this file copies a stream
+	// whose dictionary has an /F entry together with its data: the copy
+	// holds the data itself and has no /F entry.  This applies both to data
+	// in an external file and to data in an embedded file stream.
+	//
+	// The data is read through the source file of the copier, as by
+	// [DecodeStream].  For a [Reader], external files are opened with its
+	// [ReaderOptions.ExternalFiles], not with the ExternalFiles field above.
+	// Where the data cannot be read, the stream is copied with its /F
+	// entry, so that a reader with access to the data can still use it.
+	InlineExternal bool
 }
 
 // Writer represents a PDF file open for writing.
@@ -125,6 +137,9 @@ type Writer struct {
 	// ext loads external files for the streams read back from the file,
 	// as given by WriterOptions.ExternalFiles or UpdateOptions.ExternalFiles.
 	ext ExternalFiles
+
+	// inlineExternal is the value of WriterOptions.InlineExternal.
+	inlineExternal bool
 
 	// documentMetadata captures the *MetadataStream pointer supplied
 	// via WriterOptions.DocumentMetadata at NewWriter time.  The
@@ -381,8 +396,9 @@ func NewWriter(w io.Writer, v Version, opt *WriterOptions) (*Writer, error) {
 		reserved: make(map[any]*ResourceManager),
 		objstms:  newObjstmCache(),
 
-		outputOptions: outOpt,
-		ext:           opt.ExternalFiles,
+		outputOptions:  outOpt,
+		ext:            opt.ExternalFiles,
+		inlineExternal: opt.InlineExternal,
 
 		documentMetadata: opt.DocumentMetadata,
 		unencrypted:      map[Reference]bool{},

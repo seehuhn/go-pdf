@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"testing"
 	"testing/fstest"
 	"testing/iotest"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"seehuhn.de/go/pdf"
 	"seehuhn.de/go/pdf/file"
@@ -433,6 +435,165 @@ func TestExternalStreamCopy(t *testing.T) {
 	}
 	if !bytes.Equal(dec, plain) {
 		t.Errorf("got %q, want %q", dec, plain)
+	}
+}
+
+// TestCopierInlineExternal checks that, with [pdf.WriterOptions.InlineExternal],
+// the copy of a stream holds the data which the /F entry of the source
+// leads to, in encoded form, and can be read without access to external
+// files.  Where the data cannot be read at the time of copying, the copy
+// keeps its /F entry, so that a reader with access to the file can use it.
+func TestCopierInlineExternal(t *testing.T) {
+	plain := []byte("external data, external data, external data")
+	copyFS := fstest.MapFS{
+		"plain.bin": {Data: plain},
+		"flate.bin": {Data: deflate(t, plain)},
+	}
+	readFS := maps.Clone(copyFS)
+	readFS["later.bin"] = &fstest.MapFile{Data: deflate(t, plain)}
+
+	tests := []struct {
+		name  string
+		build func(w *pdf.Writer) pdf.Dict // the stream dictionary
+
+		// inlined tells whether the copy holds the data, and wantFilters
+		// gives the filters of the inlined data
+		inlined     bool
+		wantFilters []pdf.Filter
+	}{
+		{
+			name: "external",
+			build: func(w *pdf.Writer) pdf.Dict {
+				return pdf.Dict{"F": pdf.String("plain.bin")}
+			},
+			inlined: true,
+		},
+		{
+			name: "external with filter",
+			build: func(w *pdf.Writer) pdf.Dict {
+				return pdf.Dict{
+					"F":       pdf.String("flate.bin"),
+					"FFilter": pdf.Name("FlateDecode"),
+				}
+			},
+			inlined:     true,
+			wantFilters: []pdf.Filter{pdf.FilterFlate{Predictor: pdf.FlatePredictorNone}},
+		},
+		{
+			name: "external with crypt filter",
+			build: func(w *pdf.Writer) pdf.Dict {
+				return pdf.Dict{
+					"F":       pdf.String("flate.bin"),
+					"FFilter": pdf.Array{pdf.Name("Crypt"), pdf.Name("FlateDecode")},
+				}
+			},
+			inlined:     true,
+			wantFilters: []pdf.Filter{pdf.FilterFlate{Predictor: pdf.FlatePredictorNone}},
+		},
+		{
+			name: "embedded",
+			build: func(w *pdf.Writer) pdf.Dict {
+				emb := w.Alloc()
+				body, err := w.OpenEmbeddedFileStream(emb, nil, pdf.FilterFlate{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := body.Write(plain); err != nil {
+					t.Fatal(err)
+				}
+				if err := body.Close(); err != nil {
+					t.Fatal(err)
+				}
+				return pdf.Dict{"F": pdf.Dict{
+					"F":  pdf.String("name.bin"),
+					"EF": pdf.Dict{"F": emb},
+				}}
+			},
+			inlined:     true,
+			wantFilters: []pdf.Filter{pdf.FilterFlate{Predictor: pdf.FlatePredictorNone}},
+		},
+		{
+			name: "unavailable",
+			build: func(w *pdf.Writer) pdf.Dict {
+				return pdf.Dict{
+					"F":       pdf.String("later.bin"),
+					"FFilter": pdf.Name("FlateDecode"),
+				}
+			},
+			inlined: false,
+		},
+	}
+	for _, test := range tests {
+		for _, encrypted := range []bool{false, true} {
+			name := test.name
+			var srcOpt *pdf.WriterOptions
+			if encrypted {
+				name += " encrypted"
+				srcOpt = &pdf.WriterOptions{UserPassword: "secret"}
+			}
+			t.Run(name, func(t *testing.T) {
+				var ref pdf.Reference
+				data := buildExternalFile(t, srcOpt, func(w *pdf.Writer) {
+					dict := test.build(w)
+					dict["Marker"] = pdf.Integer(7)
+					ref = w.Alloc()
+					putJunkStream(t, w, ref, dict)
+				})
+				src := openExternalReader(t, data, &pdf.ReaderOptions{
+					Password:      "secret",
+					ExternalFiles: pdf.FSExternalFiles(copyFS),
+				})
+
+				opt := &pdf.WriterOptions{InlineExternal: true}
+				w, mem := memfile.NewPDFWriter(t, pdf.V1_7, opt)
+				newRef, err := pdf.NewCopier(w, src).CopyReference(ref)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := w.Close(); err != nil {
+					t.Fatal(err)
+				}
+
+				// external files are available for reading only where the
+				// data was not inlined
+				var readOpt *pdf.ReaderOptions
+				if !test.inlined {
+					readOpt = &pdf.ReaderOptions{ExternalFiles: pdf.FSExternalFiles(readFS)}
+				}
+				dst := openExternalReader(t, mem.Data, readOpt)
+				obj, err := pdf.Resolve(dst, newRef)
+				if err != nil {
+					t.Fatal(err)
+				}
+				stm := obj.(*pdf.Stream)
+				if stm.Dict["Marker"] != pdf.Integer(7) {
+					t.Errorf("other entries lost: %v", stm.Dict)
+				}
+				if test.inlined {
+					for _, key := range []pdf.Name{"F", "FFilter", "FDecodeParms"} {
+						if stm.Dict[key] != nil {
+							t.Errorf("copy has /%s entry", key)
+						}
+					}
+					filters, err := pdf.GetFilters(dst, nil, stm.Dict)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if diff := cmp.Diff(test.wantFilters, filters, cmpopts.EquateEmpty()); diff != "" {
+						t.Errorf("wrong filters (-want +got):\n%s", diff)
+					}
+				} else if stm.Dict["F"] == nil {
+					t.Error("copy has no /F entry")
+				}
+				got, err := decodeRef(t, dst, newRef)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(got, plain) {
+					t.Errorf("got %q, want %q", got, plain)
+				}
+			})
+		}
 	}
 }
 
@@ -869,6 +1030,58 @@ func TestUpdateExternalFiles(t *testing.T) {
 	}
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestUpdateInlineExternal checks that [pdf.UpdateOptions.InlineExternal]
+// makes a copy into an incremental update hold the data of an external
+// file.
+func TestUpdateInlineExternal(t *testing.T) {
+	plain := []byte("external data")
+	fsys := fstest.MapFS{"data.bin": {Data: plain}}
+
+	var srcRef pdf.Reference
+	srcData := buildExternalFile(t, nil, func(w *pdf.Writer) {
+		srcRef = w.Alloc()
+		putJunkStream(t, w, srcRef, pdf.Dict{"F": pdf.String("data.bin")})
+	})
+	src := openExternalReader(t, srcData, &pdf.ReaderOptions{
+		ExternalFiles: pdf.FSExternalFiles(fsys),
+	})
+
+	orig := buildExternalFile(t, nil, func(w *pdf.Writer) {})
+	dst := memfile.New()
+	opt := &pdf.UpdateOptions{InlineExternal: true}
+	w, err := pdf.NewUpdaterTo(bytes.NewReader(orig), int64(len(orig)), dst, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newRef, err := pdf.NewCopier(w, src).CopyReference(srcRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	r := openExternalReader(t, dst.Data, nil)
+	obj, err := pdf.Resolve(r, newRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stm, ok := obj.(*pdf.Stream)
+	if !ok {
+		t.Fatalf("got %T, want stream", obj)
+	}
+	if stm.Dict["F"] != nil {
+		t.Error("copy has /F entry")
+	}
+	got, err := decodeRef(t, r, newRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, plain) {
+		t.Errorf("got %q, want %q", got, plain)
 	}
 }
 

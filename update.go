@@ -45,6 +45,12 @@ type UpdateOptions struct {
 	// contain, both for the original and for the update.  If ExternalFiles
 	// is nil, external files are unavailable.
 	ExternalFiles ExternalFiles
+
+	// InlineExternal has the same effect as [WriterOptions.InlineExternal].
+	// A [Copier] from the original file to the update keeps references to
+	// the original as they are, so that a stream of the original which is
+	// reached through a reference keeps its /F entry.
+	InlineExternal bool
 }
 
 // ReadWriteFile is the file type accepted by [NewUpdater].
@@ -181,17 +187,18 @@ func newUpdater(src io.ReaderAt, size int64, dst io.Writer, opt *UpdateOptions) 
 			enc: base.enc,
 			pos: size,
 		},
-		origW:         dst,
-		nextRef:       uint32(next),
-		xref:          make(map[uint32]*xRefEntry),
-		objects:       make(map[any]Native),
-		reserved:      make(map[any]*ResourceManager),
-		objstms:       newObjstmCache(),
-		outputOptions: outOpt,
-		ext:           opt.ExternalFiles,
-		unencrypted:   map[Reference]bool{},
-		base:          base,
-		headerOffset:  base.headerOffset,
+		origW:          dst,
+		nextRef:        uint32(next),
+		xref:           make(map[uint32]*xRefEntry),
+		objects:        make(map[any]Native),
+		reserved:       make(map[any]*ResourceManager),
+		objstms:        newObjstmCache(),
+		outputOptions:  outOpt,
+		ext:            opt.ExternalFiles,
+		inlineExternal: opt.InlineExternal,
+		unencrypted:    map[Reference]bool{},
+		base:           base,
+		headerOffset:   base.headerOffset,
 	}
 	w.rm = NewResourceManager(w)
 

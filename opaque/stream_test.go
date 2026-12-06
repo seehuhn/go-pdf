@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"io"
+	"maps"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -399,41 +400,95 @@ func readTestStream(t *testing.T, dict pdf.Dict, body []byte) (*pdf.Extractor, *
 }
 
 // TestStreamWriteAtVersion verifies that WriteAt refuses to copy a stream
-// into a file whose PDF version predates one of the stream's filters.
+// into a file whose PDF version predates one of the filters the copy uses.
 func TestStreamWriteAtVersion(t *testing.T) {
 	cases := []struct {
-		dict     pdf.Dict
+		name string
+		dict pdf.Dict
+
+		// embedded, if not nil, is the /Filter of an embedded file stream
+		// which the /F entry of dict leads to
+		embedded pdf.Object
+
+		inline   bool
 		earliest pdf.Version
 	}{
-		{pdf.Dict{"Filter": pdf.Name("FlateDecode")}, pdf.V1_2},
-		{pdf.Dict{"Filter": pdf.Array{pdf.Name("ASCIIHexDecode"), pdf.Name("JBIG2Decode")}}, pdf.V1_4},
-		{pdf.Dict{"Filter": pdf.Name("JPXDecode")}, pdf.V1_5},
-		{pdf.Dict{
+		{name: "flate", dict: pdf.Dict{"Filter": pdf.Name("FlateDecode")}, earliest: pdf.V1_2},
+		{name: "jbig2 in chain", dict: pdf.Dict{
+			"Filter": pdf.Array{pdf.Name("ASCIIHexDecode"), pdf.Name("JBIG2Decode")},
+		}, earliest: pdf.V1_4},
+		{name: "jpx", dict: pdf.Dict{"Filter": pdf.Name("JPXDecode")}, earliest: pdf.V1_5},
+		{name: "16-bit predictor", dict: pdf.Dict{
 			"Filter":      pdf.Name("FlateDecode"),
 			"DecodeParms": pdf.Dict{"Predictor": pdf.Integer(12), "BitsPerComponent": pdf.Integer(16)},
-		}, pdf.V1_5},
-		// the filters of an external file are written, too
-		{pdf.Dict{"F": pdf.String("x.bin"), "FFilter": pdf.Name("JPXDecode")}, pdf.V1_5},
-		{pdf.Dict{
+		}, earliest: pdf.V1_5},
+		{name: "external", dict: pdf.Dict{
+			"F":       pdf.String("x.bin"),
+			"FFilter": pdf.Name("JPXDecode"),
+		}, earliest: pdf.V1_5},
+		{name: "external with in-file filter", dict: pdf.Dict{
 			"F":       pdf.String("x.bin"),
 			"Filter":  pdf.Name("JBIG2Decode"),
 			"FFilter": pdf.Name("FlateDecode"),
-		}, pdf.V1_4},
+		}, earliest: pdf.V1_4},
+		{name: "embedded", embedded: pdf.Name("JPXDecode"), earliest: pdf.V1_5},
+		{name: "embedded inlined", embedded: pdf.Name("JPXDecode"), inline: true, earliest: pdf.V1_5},
+		{name: "embedded with in-file filter", dict: pdf.Dict{
+			"Filter": pdf.Name("JPXDecode"),
+		}, embedded: pdf.Name("FlateDecode"), earliest: pdf.V1_5},
+		// the in-file chain is dropped when the data is inlined
+		{name: "embedded with in-file filter inlined", dict: pdf.Dict{
+			"Filter": pdf.Name("JPXDecode"),
+		}, embedded: pdf.Name("FlateDecode"), inline: true, earliest: pdf.V1_2},
 	}
-	for i, c := range cases {
-		srcX, stream := readTestStream(t, c.dict, []byte("data"))
-		s, err := ExtractStream(srcX, stream)
-		if err != nil {
-			t.Fatalf("%d: ExtractStream: %v", i, err)
-		}
-		for _, v := range []pdf.Version{c.earliest - 1, c.earliest} {
-			dst, _ := memfile.NewPDFWriter(t, v, nil)
-			rm := pdf.NewResourceManager(dst)
-			_, err := rm.Embed(&streamCarrier{s: s, ref: dst.Alloc()})
-			if (err == nil) != (v >= c.earliest) {
-				t.Errorf("%d: %s: unexpected error state %v", i, v, err)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			src, _ := memfile.NewPDFWriter(t, pdf.V1_7, nil)
+			dict := maps.Clone(c.dict)
+			if dict == nil {
+				dict = pdf.Dict{}
 			}
-		}
+			if c.embedded != nil {
+				embRef := src.Alloc()
+				emb := pdf.NewStream(pdf.Dict{
+					"Type":   pdf.Name("EmbeddedFile"),
+					"Filter": c.embedded,
+				}, []byte("data"))
+				if err := src.Put(embRef, emb); err != nil {
+					t.Fatal(err)
+				}
+				dict["F"] = pdf.Dict{
+					"F":  pdf.String("x.bin"),
+					"EF": pdf.Dict{"F": embRef},
+				}
+			}
+			ref := src.Alloc()
+			if err := src.Put(ref, pdf.NewStream(dict, []byte("data"))); err != nil {
+				t.Fatal(err)
+			}
+			if err := src.Close(); err != nil {
+				t.Fatal(err)
+			}
+			srcX := pdf.NewExtractor(src)
+			stream, err := pdf.CursorAt(srcX, nil).Stream(ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := ExtractStream(srcX, stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			opt := &pdf.WriterOptions{InlineExternal: c.inline}
+			for _, v := range []pdf.Version{c.earliest - 1, c.earliest} {
+				dst, _ := memfile.NewPDFWriter(t, v, opt)
+				rm := pdf.NewResourceManager(dst)
+				_, err := rm.Embed(&streamCarrier{s: s, ref: dst.Alloc()})
+				if (err == nil) != (v >= c.earliest) {
+					t.Errorf("%s: unexpected error state %v", v, err)
+				}
+			}
+		})
 	}
 }
 
@@ -486,10 +541,9 @@ func TestExtractStreamUnusableF(t *testing.T) {
 	}
 }
 
-// TestStreamWriteAtCryptFilterVersion verifies that a leading /Crypt
-// filter does not cause WriteAt to reject a pre-1.5 destination, since the
-// copier strips the crypt filter when the destination does not use crypt
-// filters.
+// TestStreamWriteAtCryptFilterVersion verifies that WriteAt strips a
+// leading /Crypt filter when copying into a pre-1.5 destination, which does
+// not use crypt filters.
 func TestStreamWriteAtCryptFilterVersion(t *testing.T) {
 	body := []byte("plaintext stream payload")
 
@@ -596,5 +650,98 @@ func TestStreamWriteAtAbbreviations(t *testing.T) {
 	}
 	if diff := cmp.Diff(want, dstStream.Dict); diff != "" {
 		t.Errorf("wrong stream dict (-want +got):\n%s", diff)
+	}
+}
+
+// TestStreamWriteAtInlineExternal checks that WriteAt, into a file created
+// with [pdf.WriterOptions.InlineExternal], writes the data which the /F
+// entry of the source leads to, and copies the /F entry where this data
+// cannot be read.
+func TestStreamWriteAtInlineExternal(t *testing.T) {
+	body := []byte("embedded data, embedded data")
+
+	for _, embedded := range []bool{true, false} {
+		name := "unavailable"
+		if embedded {
+			name = "embedded"
+		}
+		t.Run(name, func(t *testing.T) {
+			src, _ := memfile.NewPDFWriter(t, pdf.V1_7, nil)
+			spec := pdf.Dict{"F": pdf.String("data.bin")}
+			if embedded {
+				embRef := src.Alloc()
+				w, err := src.OpenEmbeddedFileStream(embRef, nil, pdf.FilterFlate{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := w.Write(body); err != nil {
+					t.Fatal(err)
+				}
+				if err := w.Close(); err != nil {
+					t.Fatal(err)
+				}
+				spec["EF"] = pdf.Dict{"F": embRef}
+			}
+			streamRef := src.Alloc()
+			if err := src.Put(streamRef, pdf.NewStream(pdf.Dict{"F": spec}, nil)); err != nil {
+				t.Fatal(err)
+			}
+			if err := src.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			srcX := pdf.NewExtractor(src)
+			srcStream, err := pdf.CursorAt(srcX, nil).Stream(streamRef)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := ExtractStream(srcX, srcStream)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			opt := &pdf.WriterOptions{InlineExternal: true}
+			dst, _ := memfile.NewPDFWriter(t, pdf.V1_7, opt)
+			rm := pdf.NewResourceManager(dst)
+			dstRef := dst.Alloc()
+			if _, err := rm.Embed(&streamCarrier{s: s, ref: dstRef}); err != nil {
+				t.Fatal(err)
+			}
+			if err := rm.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := dst.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			dstStream, err := pdf.CursorAt(pdf.NewExtractor(dst), nil).Stream(dstRef)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !embedded {
+				if dstStream.Dict["F"] == nil {
+					t.Error("copy has no /F entry")
+				}
+				return
+			}
+			if dstStream.Dict["F"] != nil {
+				t.Error("copy has /F entry")
+			}
+			if dstStream.Dict["Filter"] != pdf.Name("FlateDecode") {
+				t.Errorf("got /Filter %v, want /FlateDecode", dstStream.Dict["Filter"])
+			}
+			rc, err := pdf.DecodeStream(dst, nil, dstStream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(rc)
+			rc.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, body) {
+				t.Errorf("got %q, want %q", got, body)
+			}
+		})
 	}
 }

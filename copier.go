@@ -15,6 +15,10 @@ import (
 //
 // Indirect objects are allocated in the target file as needed, and references
 // are translated accordingly.
+//
+// A stream is copied in its encoded form.  A stream whose data is stored
+// outside the stream (/F entry) is copied as it stands, unless the target
+// file was created with [WriterOptions.InlineExternal].
 type Copier struct {
 	// trans maps source references to their copies.  If the source or the
 	// destination encrypts embedded file streams differently from other
@@ -139,6 +143,13 @@ func (c *Copier) copyStream(x *Stream, embeddedFile bool) (*Stream, error) {
 	if embeddedFile {
 		x = x.AsEmbeddedFile()
 	}
+	if c.w.inlineExternal && x.Dict["F"] != nil {
+		res, err := c.copyStreamInline(x)
+		if !IsMalformed(err) {
+			return res, err
+		}
+		// the data is unavailable now, but may be available to a reader
+	}
 	dict, err := c.copyStreamDict(x.Dict)
 	if err != nil {
 		return nil, err
@@ -188,6 +199,63 @@ func (c *Copier) copyStream(x *Stream, embeddedFile bool) (*Stream, error) {
 	return res, nil
 }
 
+// copyStreamInline copies a stream which has an /F entry, storing the data
+// in the target file, see [WriterOptions.InlineExternal].  The data keeps
+// the encoding it has where it is stored, so that the filters which apply to
+// it become the /Filter entry of the copy.  The data is read first, so that
+// a failure to read it leaves the target file unchanged.
+func (c *Copier) copyStreamInline(x *Stream) (*Stream, error) {
+	data, filter, parms, err := c.inlineData(x)
+	if err != nil {
+		return nil, err
+	}
+
+	rest := maps.Clone(x.Dict)
+	for _, key := range externalStreamKeys {
+		delete(rest, key)
+	}
+	res, err := c.CopyDict(rest)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.copyFilterEntries(res, filter, parms); err != nil {
+		return nil, err
+	}
+	// reading without any filter decrypts the data
+	stripLeadingCrypt(res)
+
+	stm := NewStream(res, data)
+	stm.embeddedFile = x.embeddedFile
+	return stm, nil
+}
+
+// inlineData returns the data which an /F entry of the stream x leads to, in
+// encoded form and not encrypted, together with the /Filter and /DecodeParms
+// values in the source file which describe its encoding.
+func (c *Copier) inlineData(x *Stream) (data []byte, filter, parms Object, err error) {
+	src, _, external, err := dataDict(c.r, nil, x.Dict, true)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	filter, parms = src["Filter"], decodeParmsEntry(src)
+	if external {
+		filter, parms = src["FFilter"], src["FDecodeParms"]
+	}
+
+	in, err := DecodeStreamPartial(c.r, nil, x, 0)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	data, err = io.ReadAll(in)
+	if closeErr := in.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return data, filter, parms, nil
+}
+
 // CopyDict copies a dictionary from the source file to the target file.
 // Entries with a nil value are omitted from the copy.
 //
@@ -234,12 +302,23 @@ func (c *Copier) copyStreamDict(src Dict) (Dict, error) {
 	if err != nil {
 		return nil, err
 	}
+	err = c.copyFilterEntries(res, src["Filter"], decodeParmsEntry(src))
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// copyFilterEntries sets the /Filter and /DecodeParms entries of dst to
+// copies of the given values from the source file, in the form described
+// for [Copier.copyStreamDict].  An entry is set only if its value is not nil.
+func (c *Copier) copyFilterEntries(dst Dict, filter, parms Object) error {
 	entries := []struct {
 		key Name
 		val Object
 	}{
-		{"Filter", src["Filter"]},
-		{"DecodeParms", decodeParmsEntry(src)},
+		{"Filter", filter},
+		{"DecodeParms", parms},
 	}
 	for _, e := range entries {
 		if e.val == nil {
@@ -247,18 +326,18 @@ func (c *Copier) copyStreamDict(src Dict) (Dict, error) {
 		}
 		inlined, err := inlineFilterRefs(c.r, e.val)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if e.key == "Filter" {
 			inlined = expandFilterNames(inlined)
 		}
 		repl, err := c.Copy(inlined)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		res[e.key] = repl
+		dst[e.key] = repl
 	}
-	return res, nil
+	return nil
 }
 
 // expandFilterNames replaces abbreviated filter names in a direct /Filter
