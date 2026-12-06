@@ -960,3 +960,50 @@ func FuzzSpecificationRoundTrip(f *testing.F) {
 		roundTripTest(t, version, specification)
 	})
 }
+
+func TestSpecificationExternalRef(t *testing.T) {
+	spec := &Specification{
+		FileName:        "plain.pdf",
+		FileNameUnicode: pdf.Text("unicode.pdf"),
+		ID:              []string{"a", "b"},
+		Volatile:        true,
+	}
+	ref := spec.ExternalRef(pdf.ExternalMedia)
+	want := &pdf.ExternalRef{
+		Name:     "unicode.pdf",
+		ID:       []pdf.String{pdf.String("a"), pdf.String("b")},
+		Volatile: true,
+		Use:      pdf.ExternalMedia,
+	}
+	if diff := cmp.Diff(want, ref); diff != "" {
+		t.Errorf("unexpected result (-want +got):\n%s", diff)
+	}
+
+	ref = (&Specification{FileName: "x", NameSpace: "URL", ID: []string{"a"}}).
+		ExternalRef(pdf.ExternalStreamData)
+	if ref == nil || ref.Name != "x" || !ref.IsURL || ref.ID != nil {
+		t.Errorf("unexpected result %+v", ref)
+	}
+
+	if ref := (&Specification{FileNameUnix: pdf.String("x")}).ExternalRef(pdf.ExternalMedia); ref != nil {
+		t.Errorf("legacy name only: got %+v, want nil", ref)
+	}
+	if ref := (&Specification{FileName: "x", NameSpace: "Other"}).ExternalRef(pdf.ExternalMedia); ref != nil {
+		t.Errorf("unknown file system: got %+v, want nil", ref)
+	}
+	embedded := &Specification{
+		FileName:      "x",
+		EmbeddedFiles: map[string]*Stream{"F": {}},
+	}
+	if ref := embedded.ExternalRef(pdf.ExternalMedia); ref != nil {
+		t.Errorf("embedded: got %+v, want nil", ref)
+	}
+	// an /EF dictionary without usable entries reads as an empty map
+	noEmbedded := &Specification{
+		FileName:      "x",
+		EmbeddedFiles: map[string]*Stream{},
+	}
+	if ref := noEmbedded.ExternalRef(pdf.ExternalMedia); ref == nil || ref.Name != "x" {
+		t.Errorf("empty EF: got %+v, want name x", ref)
+	}
+}

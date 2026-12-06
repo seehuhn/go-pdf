@@ -3,3 +3,5 @@
 *.pdf
 /debug/
 /viewer-tests/*/external/movie.mp4
+/viewer-tests/external-stream/image.bin
+/viewer-tests/external-stream/image-flate.bin

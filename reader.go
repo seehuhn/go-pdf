@@ -24,6 +24,11 @@ type ReaderOptions struct {
 	// If authentication fails, [Open] and [NewReader] return an
 	// [AuthenticationError].
 	Password string
+
+	// ExternalFiles loads files which the PDF file refers to but does not
+	// contain, for example the data of streams stored in an external file.
+	// If ExternalFiles is nil, external files are unavailable.
+	ExternalFiles ExternalFiles
 }
 
 // Reader represents a pdf file opened for reading.  Use [Open] or
@@ -53,6 +58,8 @@ type Reader struct {
 	// cross-reference sections, newest first, as visited by the Prev
 	// chain.  Read-only after construction.
 	xrefOffsets []int64
+
+	ext ExternalFiles // read-only after construction
 
 	enc         *encryptInfo       // read-only after construction
 	unencrypted map[Reference]bool // read-only after construction
@@ -127,6 +134,7 @@ func newReaderFromXRef(data io.ReaderAt, size int64, opt *ReaderOptions) (*Reade
 		r:           data,
 		size:        size,
 		unencrypted: make(map[Reference]bool),
+		ext:         opt.ExternalFiles,
 	}
 
 	headerOffset, version, err := ReadHeader(data, size)
@@ -498,7 +506,11 @@ func (c *objstmCache) load(r Getter, sRef Reference, stream *Stream, getInt getI
 	}
 	n := int(N)
 
-	data, err := ReadAll(r, nil, stream, int64(limits.MaxObjStmBytes))
+	in, err := decodeStream(r, nil, stream, allFilters, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	data, err := readAllLimited(in, int64(limits.MaxObjStmBytes))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -610,6 +622,7 @@ func (r *Reader) scannerFrom(pos int64, canObjStm bool) *scanner {
 	getInt := safeGetInteger(lengthGetter{r}, canObjStm)
 	sr := io.NewSectionReader(r.r, pos, r.size-pos)
 	s := newScanner(sr, getInt, r.enc)
+	s.ext = r.ext
 	s.fileReader = r.r
 	s.unencrypted = r.unencrypted
 	s.filePos = pos

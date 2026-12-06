@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 
 	"seehuhn.de/go/pdf/internal/limits"
 )
@@ -154,6 +155,14 @@ func TestObjStmAdjacentObjects(t *testing.T) {
 // stream 4, with the given stream index and body, and returns its path.
 func writeObjStmFile(t *testing.T, index, body string) string {
 	t.Helper()
+	return writeObjStmFileExtra(t, index, body, "", "")
+}
+
+// writeObjStmFileExtra is like writeObjStmFile, but adds the dictionary
+// entries objStmExtra to the object stream and xrefExtra to the
+// cross-reference stream.
+func writeObjStmFileExtra(t *testing.T, index, body, objStmExtra, xrefExtra string) string {
+	t.Helper()
 	first := len(index)
 	stmData := index + body
 
@@ -167,7 +176,8 @@ func writeObjStmFile(t *testing.T, index, body string) string {
 	}
 	emit(1, "<< /Type /Catalog /Pages 2 0 R >>")
 	emit(2, "<< /Type /Pages /Kids [] /Count 0 >>")
-	streamDict := fmt.Sprintf("<< /Type /ObjStm /N 2 /First %d /Length %d >>\nstream\n", first, len(stmData))
+	streamDict := fmt.Sprintf("<< /Type /ObjStm /N 2 /First %d /Length %d %s >>\nstream\n",
+		first, len(stmData), objStmExtra)
 	emit(4, streamDict+stmData+"\nendstream")
 
 	// xref stream: /W [1 4 2]; objects 6 and 7 are type-2 entries pointing
@@ -192,8 +202,8 @@ func writeObjStmFile(t *testing.T, index, body string) string {
 		putBE(&data, row.f2, 4)
 		putBE(&data, row.f3, 2)
 	}
-	xrefDict := fmt.Sprintf("<< /Type /XRef /Size %d /W [1 4 2] /Root 1 0 R /Length %d >>\nstream\n",
-		len(rows), data.Len())
+	xrefDict := fmt.Sprintf("<< /Type /XRef /Size %d /W [1 4 2] /Root 1 0 R /Length %d %s >>\nstream\n",
+		len(rows), data.Len(), xrefExtra)
 	fmt.Fprintf(&buf, "5 0 obj\n%s", xrefDict)
 	buf.Write(data.Bytes())
 	buf.WriteString("\nendstream\nendobj\n")
@@ -381,6 +391,126 @@ func BenchmarkGetFromObjStm(b *testing.B) {
 			if _, err := r.Get(NewReference(num, 0), true); err != nil {
 				b.Fatal(err)
 			}
+		}
+	}
+}
+
+// objStmReaders opens the file at path once with each of the two readers,
+// the one following the cross-reference information and the one built from
+// a sequential scan, and calls check for each.
+func objStmReaders(t *testing.T, path string, opt *ReaderOptions, check func(t *testing.T, r *Reader)) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("xref", func(t *testing.T) {
+		r, err := NewReader(bytes.NewReader(data), int64(len(data)), opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, r)
+	})
+	t.Run("sequential", func(t *testing.T) {
+		fi, err := SequentialScan(bytes.NewReader(data), int64(len(data)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := fi.MakeReader(opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, r)
+	})
+}
+
+// TestXRefStreamIgnoresExternalData checks that the data of a
+// cross-reference stream is read from the PDF file, even if the stream
+// dictionary has an /F entry.
+func TestXRefStreamIgnoresExternalData(t *testing.T) {
+	b6 := "<< /K (six) >>"
+	b7 := "<< /K (seven) >>"
+	index := fmt.Sprintf("6 0\n7 %d\n", len(b6)+1)
+	path := writeObjStmFileExtra(t, index, b6+"\n"+b7, "", "/F (x.bin)")
+
+	fsys := fstest.MapFS{"x.bin": {Data: []byte("not the stream data")}}
+	for name, opt := range map[string]*ReaderOptions{
+		"no loader":   nil,
+		"with loader": {ExternalFiles: FSExternalFiles(fsys)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			objStmReaders(t, path, opt, checkObjStmKeys)
+		})
+	}
+}
+
+// TestObjStmExternalData checks that the data of an object stream with an
+// /F entry is read from the external file.
+func TestObjStmExternalData(t *testing.T) {
+	b6 := "<< /K (six) >>"
+	b7 := "<< /K (seven) >>"
+	index := fmt.Sprintf("6 0\n7 %d\n", len(b6)+1)
+	// The in-file data has an unusable index of the same length, so that
+	// /First is correct for the external data.
+	junkIndex := strings.Repeat("x", len(index))
+	path := writeObjStmFileExtra(t, junkIndex, b6+"\n"+b7, "/F (objstm.bin)", "")
+
+	t.Run("with loader", func(t *testing.T) {
+		fsys := fstest.MapFS{"objstm.bin": {Data: []byte(index + b6 + "\n" + b7)}}
+		opt := &ReaderOptions{ExternalFiles: FSExternalFiles(fsys)}
+		objStmReaders(t, path, opt, checkObjStmKeys)
+	})
+	t.Run("no loader", func(t *testing.T) {
+		objStmReaders(t, path, nil, func(t *testing.T, r *Reader) {
+			for _, num := range []uint32{6, 7} {
+				if obj, _ := r.Get(NewReference(num, 0), true); obj != nil {
+					t.Errorf("object %d: got %v, want nil", num, obj)
+				}
+			}
+		})
+	})
+}
+
+// TestObjStmExternalSelfReference checks an object stream whose /F entry
+// refers to an object inside the same object stream.  The entry cannot be
+// read without the stream, so the stream is malformed: its objects are
+// missing, and reading them does not recurse.
+func TestObjStmExternalSelfReference(t *testing.T) {
+	b6 := "(objstm.bin)"
+	b7 := "<< /K (seven) >>"
+	index := fmt.Sprintf("6 0\n7 %d\n", len(b6)+1)
+	path := writeObjStmFileExtra(t, index, b6+"\n"+b7, "/F 6 0 R", "")
+
+	fsys := fstest.MapFS{"objstm.bin": {Data: []byte("not the stream data")}}
+	opt := &ReaderOptions{ExternalFiles: FSExternalFiles(fsys)}
+	objStmReaders(t, path, opt, func(t *testing.T, r *Reader) {
+		for _, num := range []uint32{6, 7} {
+			obj, err := r.Get(NewReference(num, 0), true)
+			if IsReadError(err) {
+				t.Fatalf("object %d: %v", num, err)
+			}
+			if obj != nil {
+				t.Errorf("object %d: got %v, want nil", num, obj)
+			}
+		}
+	})
+}
+
+// checkObjStmKeys checks the /K entries of objects 6 and 7 of a file written
+// by writeObjStmFileExtra with the bodies used in the tests above.
+func checkObjStmKeys(t *testing.T, r *Reader) {
+	t.Helper()
+	for num, want := range map[uint32]string{6: "six", 7: "seven"} {
+		obj, err := r.Get(NewReference(num, 0), true)
+		if err != nil {
+			t.Fatalf("object %d: %v", num, err)
+		}
+		dict, ok := obj.(Dict)
+		if !ok {
+			t.Fatalf("object %d: got %T, want Dict", num, obj)
+		}
+		if got, _ := dict["K"].(String); string(got) != want {
+			t.Errorf("object %d: got %q, want %q", num, got, want)
 		}
 	}
 }

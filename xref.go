@@ -415,7 +415,7 @@ func (r *Reader) readXRefStream(xref map[uint32]*xRefEntry, s *scanner) (Dict, R
 	if err != nil {
 		return nil, 0, err
 	}
-	decoded, err := DecodeStream(r, nil, stream)
+	decoded, err := decodeInFileStream(r, nil, stream, allFilters, false)
 	if err != nil {
 		return nil, 0, err
 	}

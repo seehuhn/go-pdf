@@ -70,6 +70,9 @@ type scanner struct {
 
 	nestDepth int
 
+	// ext is passed on to the streams read, see [Stream].
+	ext ExternalFiles
+
 	enc         *encryptInfo
 	encRef      Reference
 	unencrypted map[Reference]bool // objects with no encryption
@@ -1166,6 +1169,7 @@ func (s *scanner) ReadStreamData(dict Dict) (stm *Stream, err error) {
 		start:        start,
 		length:       l,
 		crypt:        crypt,
+		ext:          s.ext,
 		embeddedFile: dict["Type"] == Name("EmbeddedFile"),
 	}, nil
 }

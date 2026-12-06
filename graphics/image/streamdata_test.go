@@ -81,8 +81,12 @@ func TestJPXFilterChain(t *testing.T) {
 
 	var buf bytes.Buffer
 	zw := zlib.NewWriter(&buf)
-	zw.Write(encodeJPX(t, src))
-	zw.Close()
+	if _, err := zw.Write(encodeJPX(t, src)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
 	body := []byte(hex.EncodeToString(buf.Bytes()) + ">")
 
 	filters := pdf.Array{pdf.Name("ASCIIHexDecode"), pdf.Name("FlateDecode"), pdf.Name("JPXDecode")}
@@ -171,33 +175,53 @@ func TestWriteStreamDropsSourceEntries(t *testing.T) {
 	}
 }
 
-// TestJPXStreamAbbreviations verifies that jpxStream keeps the filter
+// TestLoadJPXAbbreviations checks that the filters before JPXDecode use the
 // parameters given under the abbreviated key /DP.
-func TestJPXStreamAbbreviations(t *testing.T) {
-	parms := pdf.Dict{"Predictor": pdf.Integer(12)}
-	stream := pdf.NewStream(pdf.Dict{
+func TestLoadJPXAbbreviations(t *testing.T) {
+	src := jpxTestImage(4, 3, []int{8}, 10)
+
+	// PNG predictor "Up" with one byte per row
+	var rows bytes.Buffer
+	var prev byte
+	for _, b := range encodeJPX(t, src) {
+		rows.WriteByte(2)
+		rows.WriteByte(b - prev)
+		prev = b
+	}
+	var body bytes.Buffer
+	zw := zlib.NewWriter(&body)
+	if _, err := zw.Write(rows.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	d := extractJPX(t, body.Bytes(), 4, 3, pdf.Dict{
 		"Filter": pdf.Array{pdf.Name("Fl"), pdf.Name("JPXDecode")},
-		"DP":     pdf.Array{parms, nil},
-	}, nil)
-	res, err := jpxStream(nil, stream, 1)
+		"DP":     pdf.Array{pdf.Dict{"Predictor": pdf.Integer(12)}, nil},
+	})
+	data, err := d.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := pdf.Dict{
-		"Filter":      pdf.Array{pdf.Name("Fl")},
-		"DecodeParms": pdf.Array{parms},
-	}
-	if diff := cmp.Diff(want, res.Dict); diff != "" {
-		t.Errorf("wrong stream dict (-want +got):\n%s", diff)
+	want := expectPix(planesOf(src), 8, []float64{0, 1})
+	if diff := cmp.Diff(want, data.Pix); diff != "" {
+		t.Errorf("pixels differ (-want +got):\n%s", diff)
 	}
 }
 
 // truncatedFlate returns the first half of the Flate-compressed data.
-func truncatedFlate(data []byte) []byte {
+func truncatedFlate(t *testing.T, data []byte) []byte {
+	t.Helper()
 	var buf bytes.Buffer
 	zw := zlib.NewWriter(&buf)
-	zw.Write(data)
-	zw.Close()
+	if _, err := zw.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
 	return buf.Bytes()[:buf.Len()/2]
 }
 
@@ -220,7 +244,7 @@ func TestTruncatedImageStream(t *testing.T) {
 		"ColorSpace":       pdf.Name("DeviceGray"),
 		"BitsPerComponent": pdf.Integer(8),
 		"Filter":           pdf.Name("FlateDecode"),
-	}, truncatedFlate(patternBytes(width*height)))
+	}, truncatedFlate(t, patternBytes(width*height)))
 	d1, err := ExtractDict(c, ref, false)
 	if err != nil {
 		t.Fatal(err)
@@ -270,7 +294,7 @@ func TestTruncatedMaskStream(t *testing.T) {
 			"Height":    pdf.Integer(height),
 			"ImageMask": pdf.Boolean(true),
 			"Filter":    pdf.Name("FlateDecode"),
-		}, truncatedFlate(patternBytes(width/8*height)))
+		}, truncatedFlate(t, patternBytes(width/8*height)))
 		m1, err := ExtractMask(c, ref, false)
 		if err != nil {
 			t.Fatal(err)
@@ -299,7 +323,7 @@ func TestTruncatedMaskStream(t *testing.T) {
 			"ColorSpace":       pdf.Name("DeviceGray"),
 			"BitsPerComponent": pdf.Integer(8),
 			"Filter":           pdf.Name("FlateDecode"),
-		}, truncatedFlate(patternBytes(width*height)))
+		}, truncatedFlate(t, patternBytes(width*height)))
 		sm1, err := ExtractSoftMask(c, ref, false)
 		if err != nil {
 			t.Fatal(err)
@@ -331,7 +355,7 @@ func TestTruncatedJPXFilterChain(t *testing.T) {
 		"Width":  pdf.Integer(32),
 		"Height": pdf.Integer(32),
 		"Filter": pdf.Array{pdf.Name("FlateDecode"), pdf.Name("JPXDecode")},
-	}, truncatedFlate(encodeJPX(t, src)))
+	}, truncatedFlate(t, encodeJPX(t, src)))
 	d1, err := ExtractDict(c, ref, false)
 	if err != nil {
 		t.Fatal(err)

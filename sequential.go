@@ -76,6 +76,12 @@ func SequentialScan(r io.ReaderAt, size int64) (*FileInfo, error) {
 	return fi, nil
 }
 
+// Read reads the object described by objInfo from the file.  The result is
+// nil if objInfo is nil.
+//
+// External files are unavailable to the streams returned.  Use
+// [FileInfo.MakeReader] to read streams whose data is stored in an external
+// file.
 func (fi *FileInfo) Read(objInfo *FileObject) (Object, error) {
 	obj, _, err := fi.doRead(objInfo, fi.makeSafeGetInt(), false)
 	return obj, err
@@ -117,12 +123,13 @@ func (fi *FileInfo) MakeReader(opt *ReaderOptions) (*Reader, error) {
 		r:           fi.R,
 		size:        fi.FileSize,
 		unencrypted: make(map[Reference]bool),
+		ext:         opt.ExternalFiles,
 	}
 
 	r.headerOffset = fi.PDFStart
 	r.meta.Version = fi.HeaderVersion
 
-	r.xref = fi.makeXRef()
+	r.xref = fi.makeXRef(opt.ExternalFiles)
 	r.objstms = newObjstmCache()
 
 	raw, err := fi.getTrailer()
@@ -411,7 +418,8 @@ func (g *sequentialGetter) Get(ref Reference, _ bool) (Native, error) {
 // decodeObjStmIndex decodes an object stream found during the sequential
 // scan and returns its index: one entry per contained object, holding the
 // object number and its absolute byte offset within the decoded body.
-func (fi *FileInfo) decodeObjStmIndex(objInfo *FileObject) ([]stmObj, error) {
+// The argument ext loads the data of an object stream with an /F entry.
+func (fi *FileInfo) decodeObjStmIndex(objInfo *FileObject, ext ExternalFiles) ([]stmObj, error) {
 	x, err := fi.Read(objInfo)
 	if err != nil {
 		return nil, err
@@ -420,6 +428,7 @@ func (fi *FileInfo) decodeObjStmIndex(objInfo *FileObject) ([]stmObj, error) {
 	if !ok {
 		return nil, &MalformedFileError{Err: errors.New("not a stream")}
 	}
+	stm.ext = ext
 	N, ok := stm.Dict["N"].(Integer)
 	if !ok || N < 0 || N > 10000 {
 		return nil, &MalformedFileError{Err: errors.New("no valid /N")}
@@ -431,7 +440,7 @@ func (fi *FileInfo) decodeObjStmIndex(objInfo *FileObject) ([]stmObj, error) {
 
 	getter := &sequentialGetter{fi: fi, ver: fi.HeaderVersion, seen: make(map[Reference]bool)}
 
-	in, err := DecodeStream(getter, nil, stm)
+	in, err := decodeStream(getter, nil, stm, allFilters, false)
 	if err != nil {
 		return nil, err
 	}
@@ -464,7 +473,9 @@ func (fi *FileInfo) decodeObjStmIndex(objInfo *FileObject) ([]stmObj, error) {
 	return idx, nil
 }
 
-func (fi *FileInfo) makeXRef() map[uint32]*xRefEntry {
+// makeXRef builds the cross-reference table from the objects found by the
+// scan.  The argument ext loads the data of object streams with an /F entry.
+func (fi *FileInfo) makeXRef(ext ExternalFiles) map[uint32]*xRefEntry {
 	xref := make(map[uint32]*xRefEntry)
 	for _, section := range fi.Sections {
 		for _, obj := range section.Objects {
@@ -488,7 +499,7 @@ func (fi *FileInfo) makeXRef() map[uint32]*xRefEntry {
 			if osi.Broken {
 				continue
 			}
-			idx, err := fi.decodeObjStmIndex(osi)
+			idx, err := fi.decodeObjStmIndex(osi, ext)
 			if err != nil {
 				continue // best effort: the file is damaged anyway
 			}

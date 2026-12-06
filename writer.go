@@ -63,6 +63,13 @@ type WriterOptions struct {
 	// If this flag is true, the writer tries to generate a PDF file which is
 	// more human-readable, at the expense of increased file size.
 	HumanReadable bool
+
+	// ExternalFiles loads files which the PDF file refers to but does not
+	// contain.  It is used for objects which are read back from the file
+	// being written, for example the data of a stream written with
+	// [PutExternalStream].  If ExternalFiles is nil, external files are
+	// unavailable.
+	ExternalFiles ExternalFiles
 }
 
 // Writer represents a PDF file open for writing.
@@ -114,6 +121,10 @@ type Writer struct {
 	afterStream []allocatedObject
 
 	outputOptions OutputOptions
+
+	// ext loads external files for the streams read back from the file,
+	// as given by WriterOptions.ExternalFiles or UpdateOptions.ExternalFiles.
+	ext ExternalFiles
 
 	// documentMetadata captures the *MetadataStream pointer supplied
 	// via WriterOptions.DocumentMetadata at NewWriter time.  The
@@ -371,6 +382,7 @@ func NewWriter(w io.Writer, v Version, opt *WriterOptions) (*Writer, error) {
 		objstms:  newObjstmCache(),
 
 		outputOptions: outOpt,
+		ext:           opt.ExternalFiles,
 
 		documentMetadata: opt.DocumentMetadata,
 		unencrypted:      map[Reference]bool{},
@@ -634,6 +646,7 @@ func (g writerLengthGetter) Get(ref Reference, canObjStm bool) (Native, error) {
 func (w *Writer) objectScanner(src io.Reader, pos int64, canObjStm bool) *scanner {
 	getInt := safeGetInteger(writerLengthGetter{w}, canObjStm)
 	s := newScanner(src, getInt, w.w.enc)
+	s.ext = w.ext
 	s.unencrypted = w.unencrypted
 	if ra, ok := w.origW.(io.ReaderAt); ok {
 		s.fileReader = ra
@@ -849,7 +862,14 @@ func checkCompressed(refs []Reference, objects []Object) error {
 //
 // A stream with /Type /EmbeddedFile in dict is treated as an embedded file
 // stream, see [Writer.OpenEmbeddedFileStream].
+//
+// The argument dict must not contain /F, /FFilter or /FDecodeParms.  These
+// entries describe stream data stored in an external file; use
+// [PutExternalStream] to write such a stream.
 func (w *Writer) OpenStream(ref Reference, dict Dict, filters ...Filter) (io.WriteCloser, error) {
+	if err := checkNoExternalKeys("OpenStream", dict); err != nil {
+		return nil, err
+	}
 	return w.openStream(ref, dict, false, filters)
 }
 
@@ -859,7 +879,23 @@ func (w *Writer) OpenStream(ref Reference, dict Dict, filters ...Filter) (io.Wri
 // streams.  Use this method for streams referenced from the /EF or /RF entry
 // of a file specification dictionary.
 func (w *Writer) OpenEmbeddedFileStream(ref Reference, dict Dict, filters ...Filter) (io.WriteCloser, error) {
+	if err := checkNoExternalKeys("OpenEmbeddedFileStream", dict); err != nil {
+		return nil, err
+	}
 	return w.openStream(ref, dict, true, filters)
+}
+
+// checkNoExternalKeys returns an error if a stream dictionary has one of the
+// entries for stream data stored in an external file.  Data written to such
+// a stream would be ignored by readers.
+// The argument method names the caller in the error message.
+func checkNoExternalKeys(method string, dict Dict) error {
+	for _, key := range []Name{"F", "FFilter", "FDecodeParms"} {
+		if _, ok := dict[key]; ok {
+			return fmt.Errorf("%s: %s in dict, use PutExternalStream", method, key)
+		}
+	}
+	return nil
 }
 
 func (w *Writer) openStream(ref Reference, dict Dict, embeddedFile bool, filters []Filter) (io.WriteCloser, error) {

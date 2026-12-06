@@ -227,6 +227,44 @@ var roundTripCases = []roundTripCase{
 			},
 		},
 	},
+	{
+		name:    "compressed external file",
+		version: pdf.V1_7,
+		sample:  nil,
+		sound: &Sound{
+			SampleRate:    22050,
+			Channels:      1,
+			BitsPerSample: 8,
+			Data: &ExternalFileSource{
+				File: &file.Specification{
+					FileName:       "samples.au.z",
+					AFRelationship: file.RelationshipUnspecified,
+				},
+				Filter: []pdf.Filter{
+					pdf.FilterASCIIHex{},
+					pdf.FilterFlate{Predictor: pdf.FlatePredictorNone},
+				},
+			},
+		},
+	},
+	{
+		// a filter chain read from a file may repeat a filter
+		name:    "external file with repeated filter",
+		version: pdf.V1_7,
+		sample:  nil,
+		sound: &Sound{
+			SampleRate:    22050,
+			Channels:      1,
+			BitsPerSample: 8,
+			Data: &ExternalFileSource{
+				File: &file.Specification{
+					FileName:       "samples.au.hex",
+					AFRelationship: file.RelationshipUnspecified,
+				},
+				Filter: []pdf.Filter{pdf.FilterASCIIHex{}, pdf.FilterASCIIHex{}},
+			},
+		},
+	},
 }
 
 func roundTripTest(t *testing.T, tc roundTripCase) {
@@ -290,7 +328,7 @@ func roundTripTest(t *testing.T, tc roundTripCase) {
 			t.Fatalf("expected *ExternalFileSource, got %T", got.Data)
 		}
 		wantExt := tc.sound.Data.(*ExternalFileSource)
-		if diff := cmp.Diff(wantExt.File, ext.File); diff != "" {
+		if diff := cmp.Diff(wantExt, ext); diff != "" {
 			t.Errorf("external file mismatch (-want +got):\n%s", diff)
 		}
 	}
@@ -865,7 +903,7 @@ func FuzzRoundTrip(f *testing.F) {
 			if !ok {
 				t.Fatalf("external source became %T", second.Data)
 			}
-			if diff := cmp.Diff(firstExt.File, secondExt.File); diff != "" {
+			if diff := cmp.Diff(firstExt, secondExt); diff != "" {
 				t.Errorf("external file diverges (-first +second):\n%s", diff)
 			}
 		} else {

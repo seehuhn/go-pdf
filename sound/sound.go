@@ -12,6 +12,7 @@ import (
 
 	"seehuhn.de/go/pdf"
 	"seehuhn.de/go/pdf/file"
+	"seehuhn.de/go/pdf/internal/extfilter"
 	"seehuhn.de/go/pdf/opaque"
 )
 
@@ -75,8 +76,8 @@ type Sound struct {
 // a PDF file; it preserves the original stream encoding on re-write.
 type Source interface {
 	// Reader returns a reader that yields the decoded sample bytes.
-	// For [ExternalFileSource], an error is returned because the
-	// external file cannot be opened through this API.
+	// For [ExternalFileSource], an error is returned: the external file
+	// holds a self-describing sound file rather than sample bytes.
 	Reader() (io.ReadCloser, error)
 
 	// WriteStream opens the sound data stream on ref, writes its body,
@@ -133,13 +134,27 @@ func (s *InlineSource) WriteStream(e *pdf.EmbedHelper, ref pdf.Reference, dict p
 // file.  The file format must be self-describing (e.g. AIFF, RIFF/.wav,
 // or .au); the PDF processor does not interpret format-specific
 // parameters from the [Sound] dictionary in this case.
+//
+// To load the file, pass File.ExternalRef(pdf.ExternalMedia) to the
+// OpenExternal method of a [pdf.ExternalFiles], for example the one given in
+// [pdf.ReaderOptions].
 type ExternalFileSource struct {
 	// File describes the external sound file.  It must not be nil.
 	File *file.Specification
+
+	// Filter (optional) lists the filters which the contents of the
+	// external file are encoded with, from outermost to innermost.  Decoding
+	// the contents with these filters yields the sound file.  External data
+	// is never encrypted, so Crypt filters cannot be used.
+	//
+	// This corresponds to the /FFilter and /FDecodeParms entries in the PDF
+	// stream dictionary.
+	Filter []pdf.Filter
 }
 
-// Reader implements [Source].  External files cannot be opened through
-// this API, so it always returns an error.
+// Reader implements [Source].  The external file holds a self-describing
+// sound file rather than sample bytes, so Reader always returns an error.
+// See [ExternalFileSource] for how to load the file.
 func (s *ExternalFileSource) Reader() (io.ReadCloser, error) {
 	return nil, errors.New("sound: cannot read sample data from ExternalFileSource")
 }
@@ -149,16 +164,7 @@ func (s *ExternalFileSource) WriteStream(e *pdf.EmbedHelper, ref pdf.Reference, 
 	if s.File == nil {
 		return errors.New("sound: ExternalFileSource.File is nil")
 	}
-	f, err := e.Embed(s.File)
-	if err != nil {
-		return err
-	}
-	dict["F"] = f
-	stm, err := e.Out().OpenStream(ref, dict)
-	if err != nil {
-		return err
-	}
-	return stm.Close()
+	return pdf.PutExternalStream(e, ref, dict, s.File, s.Filter...)
 }
 
 // streamSource is the [Source] implementation returned by [Extract] for
@@ -274,7 +280,11 @@ func Extract(c pdf.Cursor, obj pdf.Object, _ bool) (*Sound, error) {
 		return nil, err
 	}
 	if externalFile != nil {
-		res.Data = &ExternalFileSource{File: externalFile}
+		filters, err := extfilter.ExternalFilters(c, stream.Dict)
+		if err != nil {
+			return nil, err
+		}
+		res.Data = &ExternalFileSource{File: externalFile, Filter: filters}
 	} else {
 		inner, err := opaque.ExtractStream(c.Extractor(), stream)
 		if err != nil {

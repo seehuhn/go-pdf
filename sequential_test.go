@@ -340,7 +340,7 @@ func TestSequentialObjectZero(t *testing.T) {
 		t.Errorf("found objects %v, want 1 and 2", found)
 	}
 
-	xref := info.makeXRef()
+	xref := info.makeXRef(nil)
 	if xref[0] != nil {
 		t.Errorf("xref has an entry for object 0: %v", xref[0])
 	}
@@ -363,7 +363,7 @@ func TestSequentialObjStmObjectZero(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	xref := info.makeXRef()
+	xref := info.makeXRef(nil)
 	if xref[0] != nil {
 		t.Errorf("xref has an entry for object 0: %v", xref[0])
 	}

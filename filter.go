@@ -1425,7 +1425,8 @@ func compactFilterChain(allNames []Object, allParms []Dict) (filter, parms Objec
 //
 // Filters are specified in order from outermost to innermost, as for
 // [Writer.OpenStream].  A stream which lists the same filters decodes the
-// output to the data written.
+// output to the data written, whether the output is used as the data of the
+// stream itself or, with [PutExternalStream], as an external file.
 //
 // The returned writer must be closed to complete the encoded data.  Closing
 // it does not close w.

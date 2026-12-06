@@ -865,3 +865,48 @@ func TestMetadataCryptIdentityPlaintext(t *testing.T) {
 		check(t, m1, r2.GetMeta().Catalog.Metadata)
 	})
 }
+
+// TestMetadataEmbeddedFileNotPlaintext checks that a metadata stream is not
+// marked as plaintext if its data is stored in another stream, named by the
+// /F entry of the stream dictionary.
+func TestMetadataEmbeddedFileNotPlaintext(t *testing.T) {
+	packet := xmp.NewPacket()
+	dc := &xmp.DublinCore{}
+	dc.Title.Set(language.Und, "Test Document")
+	if err := packet.Set(dc); err != nil {
+		t.Fatal(err)
+	}
+
+	w, _ := memfile.NewPDFWriter(t, pdf.V2_0, nil)
+	embRef := w.Alloc()
+	body, err := w.OpenStream(embRef, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := packet.Write(body, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := body.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ref := w.Alloc()
+	err = w.Put(ref, pdf.NewStream(pdf.Dict{
+		"Type":    pdf.Name("Metadata"),
+		"Subtype": pdf.Name("XML"),
+		"F": pdf.Dict{
+			"F":  pdf.String("metadata.xmp"),
+			"EF": pdf.Dict{"F": embRef},
+		},
+	}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m, err := pdf.ExtractMetadataStream(pdf.NewCursor(w), ref, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Plaintext {
+		t.Error("stream with data in another stream marked as plaintext")
+	}
+}

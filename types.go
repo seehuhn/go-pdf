@@ -950,13 +950,19 @@ func (d Dict) SortedKeys() []Name {
 	return keys
 }
 
-// TODO(voss): handle the F field for streams (data stored in an external file).
-
 // Stream represents a stream object in a PDF file.
 // Use the [DecodeStream] function to access the contents of the stream.
 //
 // For encrypted PDFs, the raw data is still encrypted — decryption happens
 // on-the-fly when the stream is decoded via [DecodeStream].
+//
+// A stream dictionary may have an /F entry, a file specification which
+// replaces the data in the PDF file by data stored elsewhere.  The raw data
+// of such a stream is still the (ignored) data in the PDF file, and
+// [DecodeStream] reads the external data instead.  The external data is
+// loaded using the [ExternalFiles] given when the file was opened, in
+// [ReaderOptions], [WriterOptions] or [UpdateOptions].  Use
+// [PutExternalStream] to write such a stream.
 //
 // Use [NewStream] to construct streams from in-memory data.
 // Use [Stream.NewReader] to obtain a reader for the raw data.
@@ -970,6 +976,10 @@ type Stream struct {
 	// crypt is the decryption filter for this stream, or nil if the stream
 	// is not encrypted. Decryption is applied lazily in DecodeStream.
 	crypt *filterCrypt
+
+	// ext loads external files for this stream, or is nil if the stream
+	// was not read from a file opened with an [ExternalFiles].
+	ext ExternalFiles
 
 	// embeddedFile marks an embedded file stream, which is encrypted with
 	// the /EFF crypt filter instead of /StmF.
@@ -1079,6 +1089,11 @@ func ReadAll(r Getter, path *CycleCheck, s *Stream, maxBytes int64) ([]byte, err
 	if err != nil {
 		return nil, err
 	}
+	return readAllLimited(in, maxBytes)
+}
+
+// readAllLimited reads and closes in, as described for [ReadAll].
+func readAllLimited(in io.ReadCloser, maxBytes int64) ([]byte, error) {
 	defer in.Close()
 	data, err := io.ReadAll(io.LimitReader(in, maxBytes+1))
 	if err != nil {

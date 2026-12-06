@@ -583,3 +583,32 @@ func (spec *Specification) CanBeAF(v pdf.Version) error {
 
 	return nil
 }
+
+// ExternalRef returns a description of the external file the specification
+// refers to, for use with [pdf.ExternalFiles].  The result is nil if the
+// specification has embedded files, names no file, or uses a file system
+// other than URL.
+func (spec *Specification) ExternalRef(use pdf.ExternalUse) *pdf.ExternalRef {
+	// only the URL file system is defined
+	if len(spec.EmbeddedFiles) > 0 || (spec.NameSpace != "" && spec.NameSpace != "URL") {
+		return nil
+	}
+	name := spec.FileNameUnicode.String()
+	if name == "" {
+		name = spec.FileName
+	}
+	if name == "" {
+		return nil
+	}
+
+	ref := &pdf.ExternalRef{
+		Name:     name,
+		IsURL:    spec.NameSpace == "URL",
+		Volatile: spec.Volatile,
+		Use:      use,
+	}
+	if len(spec.ID) >= 2 {
+		ref.ID = []pdf.String{pdf.String(spec.ID[0]), pdf.String(spec.ID[1])}
+	}
+	return ref
+}

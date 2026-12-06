@@ -148,6 +148,7 @@ func (c *Copier) copyStream(x *Stream, embeddedFile bool) (*Stream, error) {
 		data:         x.data,
 		start:        x.start,
 		length:       x.length,
+		ext:          x.ext,
 		embeddedFile: x.embeddedFile,
 	}
 	// Decide whether the source's on-disk bytes need decryption

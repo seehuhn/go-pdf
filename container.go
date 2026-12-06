@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 
 	"seehuhn.de/go/membudget"
 	"seehuhn.de/go/pdf/internal/limits"
@@ -212,15 +213,64 @@ func leadingCryptFilter(r Getter, dict Dict) (CryptFilter, error) {
 // For encrypted PDFs, decryption is applied on-the-fly before any other
 // filters.
 //
+// If the stream dictionary has an /F entry, the data in the PDF file is
+// ignored and the stream data is taken from the file which this file
+// specification describes.  Where the file specification has an embedded file
+// stream, that stream is decoded instead.  Otherwise the external file is
+// loaded via [ReaderOptions.ExternalFiles] and decoded with the filters given
+// by /FFilter and /FDecodeParms.  External data is never decrypted.  If the
+// data cannot be obtained, for example because the external file cannot be
+// opened or read, or because the /F entry is not a usable file specification,
+// the returned error wraps [ErrExternalUnavailable].
+//
 // Errors returned by Read on the resulting reader are classified per the
 // package-level two-class error model: malformed-content errors are tagged
 // [*MalformedFileError] (wrapped by the filter layer), and real failures
 // from the underlying byte source propagate unchanged — even when a filter
 // layer would otherwise have transformed them (e.g. flate emitting
 // [io.ErrUnexpectedEOF]), because a sticky source-error tracker promotes
-// the original error at the top of the stack.
+// the original error at the top of the stack.  The exception is a failure
+// to read an external file, which is reported as unavailable data, as above.
 func DecodeStream(r Getter, path *CycleCheck, x *Stream) (io.ReadCloser, error) {
-	filters, err := GetFilters(r, path, x.Dict)
+	return decodeStream(r, path, x, allFilters, true)
+}
+
+// DecodeStreamPartial is like [DecodeStream], but applies only the first n
+// filters of the chain which [GetFilters] returns for the stream dictionary.
+// The value n must be between 0 and the length of that chain.  Decryption is
+// applied for every n, so that for n=0 the result is the encoded data of the
+// stream.
+//
+// This gives access to the data of filters which the caller decodes, for
+// example the JPEG 2000 data behind a JPXDecode filter.
+func DecodeStreamPartial(r Getter, path *CycleCheck, x *Stream, n int) (io.ReadCloser, error) {
+	return decodeStream(r, path, x, n, true)
+}
+
+// allFilters is the filter count which makes [decodeStream] apply the whole
+// filter chain.
+const allFilters = math.MaxInt
+
+// decodeStream implements [DecodeStream] and [DecodeStreamPartial].  If
+// canObjStm is false, no reference followed leads into an object stream.
+// Object streams are decoded this way, so that decoding one never requires
+// reading an object stream.
+func decodeStream(r Getter, path *CycleCheck, x *Stream, n int, canObjStm bool) (io.ReadCloser, error) {
+	spec, present, err := streamFileSpec(r, path, x.Dict, canObjStm)
+	if err != nil {
+		return nil, err
+	}
+	if present {
+		return decodeExternalStream(r, path, x, spec, n, canObjStm)
+	}
+	return decodeInFileStream(r, path, x, n, canObjStm)
+}
+
+// decodeInFileStream implements [decodeStream] for the data stored in the
+// PDF file, ignoring any /F entry.  Cross-reference streams use this
+// directly, since they must not have an /F entry.
+func decodeInFileStream(r Getter, path *CycleCheck, x *Stream, n int, canObjStm bool) (io.ReadCloser, error) {
+	filters, err := getFilters(r, path, x.Dict["Filter"], decodeParmsEntry(x.Dict), canObjStm)
 	if err != nil {
 		return nil, err
 	}
@@ -241,8 +291,10 @@ func DecodeStream(r Getter, path *CycleCheck, x *Stream) (io.ReadCloser, error) 
 		if cf, ok := filters[0].(CryptFilter); ok {
 			leadingCrypt = cf
 			filters = filters[1:]
+			n-- // the crypt filter counts, but is honoured for every n
 		}
 	}
+	filters = filters[:max(0, min(n, len(filters)))]
 	if x.crypt != nil {
 		// The per-object key is used for streams with their own Crypt
 		// filter as well, see Writer.openStream.
@@ -355,16 +407,42 @@ func alignDecodeParms(filter, parms Object) Array {
 	return res
 }
 
-// GetFilters extracts the information contained in the /Filter and
-// /DecodeParms entries of a stream dictionary.  The abbreviated filter
-// names and the abbreviated key /DP, defined for inline images, are
-// accepted, too.
+// GetFilters returns the filters which [DecodeStream] applies to the data of
+// a stream with the dictionary dict.
+//
+// For data stored in the PDF file, these are the filters given by the /Filter
+// and /DecodeParms entries.  The abbreviated filter names and the abbreviated
+// key /DP, defined for inline images, are accepted, too.  If the dictionary
+// has an /F entry, the data is stored elsewhere and the result describes
+// that data: the filters are given by /FFilter and /FDecodeParms for an
+// external file, and by the dictionary of the embedded file stream where the
+// file specification has one.
 func GetFilters(r Getter, path *CycleCheck, dict Dict) ([]Filter, error) {
-	decodeParams, err := resolve(r, decodeParmsEntry(dict), false)
+	return dataFilters(r, path, dict, true)
+}
+
+// dataFilters implements [GetFilters].  The argument canObjStm is passed on
+// to every reference resolved, see [decodeStream].
+func dataFilters(r Getter, path *CycleCheck, dict Dict, canObjStm bool) ([]Filter, error) {
+	dict, path, external, err := dataDict(r, path, dict, canObjStm)
 	if err != nil {
 		return nil, err
 	}
-	filter, err := resolve(r, dict["Filter"], false)
+	if external {
+		return externalFilters(r, path, dict, canObjStm)
+	}
+	return getFilters(r, path, dict["Filter"], decodeParmsEntry(dict), canObjStm)
+}
+
+// getFilters converts the values of a filter entry (/Filter or
+// /FFilter) and of the matching decode parameters entry into a filter chain.
+// The argument canObjStm is passed on to every reference resolved.
+func getFilters(r Getter, path *CycleCheck, filterObj, parmsObj Object, canObjStm bool) ([]Filter, error) {
+	decodeParams, err := resolve(r, parmsObj, canObjStm)
+	if err != nil {
+		return nil, err
+	}
+	filter, err := resolve(r, filterObj, canObjStm)
 	if err != nil {
 		return nil, err
 	}
@@ -375,7 +453,7 @@ func GetFilters(r Getter, path *CycleCheck, dict Dict) ([]Filter, error) {
 		// pass
 	case Name:
 		pa := alignDecodeParms(filter, decodeParams)
-		p0, err := resolve(r, pa[0], false)
+		p0, err := resolve(r, pa[0], canObjStm)
 		if err != nil {
 			return nil, err
 		}
@@ -388,7 +466,7 @@ func GetFilters(r Getter, path *CycleCheck, dict Dict) ([]Filter, error) {
 	case Array:
 		pa := alignDecodeParms(filter, decodeParams)
 		for i, fi := range f {
-			fi, err := resolve(r, fi, false)
+			fi, err := resolve(r, fi, canObjStm)
 			if err != nil {
 				return nil, err
 			}
@@ -396,7 +474,7 @@ func GetFilters(r Getter, path *CycleCheck, dict Dict) ([]Filter, error) {
 			if !ok {
 				return nil, Errorf("wrong type, expected Name but got %T", fi)
 			}
-			pai, err := resolve(r, pa[i], false)
+			pai, err := resolve(r, pa[i], canObjStm)
 			if err != nil {
 				return nil, err
 			}

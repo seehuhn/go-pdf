@@ -9,6 +9,7 @@ import (
 	"maps"
 
 	"seehuhn.de/go/pdf"
+	"seehuhn.de/go/pdf/internal/extfilter"
 )
 
 // streamMechanicsKeys are the dict keys which describe how the stream
@@ -25,8 +26,10 @@ type Stream struct {
 	src    *pdf.Extractor
 	stream *pdf.Stream
 
-	// filters is the decoded filter chain of stream.  It is used to check
-	// that the filters are available in the PDF version of the output file.
+	// filters lists the filters named in the dictionary of stream, both for
+	// the data in the PDF file and for the data of an external file.  It is
+	// used to check that the filters are available in the PDF version of
+	// the output file.
 	filters []pdf.Filter
 }
 
@@ -34,14 +37,30 @@ type Stream struct {
 // file.  The extractor must remain valid for as long as Stream is
 // used.
 //
-// An error is returned if the stream's filter chain is malformed, since
-// the stream data could then be neither decoded nor written out as a
-// valid stream.
+// An error is returned if a filter chain of the stream is malformed, either
+// the one for the data in the PDF file or the one for an external file,
+// since the stream could then not be written out as a valid stream.
 func ExtractStream(x *pdf.Extractor, stream *pdf.Stream) (*Stream, error) {
-	filters, err := pdf.GetFilters(x.R, nil, stream.Dict)
+	// the filters of the data which Reader returns, and the /F entry
+	if _, err := pdf.GetFilters(x.R, nil, stream.Dict); err != nil {
+		return nil, err
+	}
+
+	// WriteAt copies the entries for the data in the PDF file and for an
+	// external file, whichever of them describes the data which Reader
+	// returns.  A dictionary without /F describes the data in the PDF file.
+	d := stream.Dict
+	filters, err := pdf.GetFilters(x.R, nil, pdf.Dict{
+		"Filter": d["Filter"], "DecodeParms": d["DecodeParms"], "DP": d["DP"],
+	})
 	if err != nil {
 		return nil, err
 	}
+	external, err := extfilter.ExternalFilters(pdf.CursorAt(x, nil), d)
+	if err != nil {
+		return nil, err
+	}
+	filters = append(filters, external...)
 	return &Stream{src: x, stream: stream, filters: filters}, nil
 }
 

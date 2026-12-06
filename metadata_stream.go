@@ -90,8 +90,15 @@ func ExtractMetadataStream(c Cursor, ref Object, isDirect bool) (*MetadataStream
 		}
 	}
 
+	// A stream with an /F entry takes its data from elsewhere, so that its
+	// own bytes on disk are never the XMP packet.
+	_, external, err := streamFileSpec(c.x.R, path, stream.Dict, true)
+	if err != nil {
+		return nil, err
+	}
+
 	plaintext := false
-	if filters, ferr := c.Filters(stream.Dict); ferr == nil {
+	if filters, ferr := c.Filters(stream.Dict); ferr == nil && !external {
 		// The bytes on disk are raw XMP if there are no filters and
 		// document encryption does not apply (unencrypted file, or the
 		// catalog stream with /EncryptMetadata false), or if the chain is

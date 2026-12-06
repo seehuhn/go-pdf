@@ -16,8 +16,9 @@ import (
 //
 //   - Malformed-PDF errors, which wrap [*MalformedFileError]. They indicate
 //     recoverable content violations such as spec-incompatible data, unknown
-//     filters, or corrupt filter bodies. Permissive readers treat these as
-//     recoverable; strict callers can check with [IsMalformed].
+//     filters, corrupt filter bodies, or data in an external file which is
+//     not available. Permissive readers treat these as recoverable; strict
+//     callers can check with [IsMalformed].
 //   - Everything else is treated as a real failure (IO, context cancellation,
 //     programmer error) and is always propagated.
 //

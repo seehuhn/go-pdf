@@ -40,6 +40,11 @@ type UpdateOptions struct {
 	// HumanReadable requests pretty printing and disables object streams
 	// and cross-reference streams.
 	HumanReadable bool
+
+	// ExternalFiles loads files which the PDF file refers to but does not
+	// contain, both for the original and for the update.  If ExternalFiles
+	// is nil, external files are unavailable.
+	ExternalFiles ExternalFiles
 }
 
 // ReadWriteFile is the file type accepted by [NewUpdater].
@@ -102,7 +107,10 @@ func newUpdater(src io.ReaderAt, size int64, dst io.Writer, opt *UpdateOptions) 
 		opt = &UpdateOptions{}
 	}
 
-	base, err := NewReader(src, size, &ReaderOptions{Password: opt.Password})
+	base, err := NewReader(src, size, &ReaderOptions{
+		Password:      opt.Password,
+		ExternalFiles: opt.ExternalFiles,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -180,6 +188,7 @@ func newUpdater(src io.ReaderAt, size int64, dst io.Writer, opt *UpdateOptions) 
 		reserved:      make(map[any]*ResourceManager),
 		objstms:       newObjstmCache(),
 		outputOptions: outOpt,
+		ext:           opt.ExternalFiles,
 		unencrypted:   map[Reference]bool{},
 		base:          base,
 		headerOffset:  base.headerOffset,

@@ -412,6 +412,13 @@ func TestStreamWriteAtVersion(t *testing.T) {
 			"Filter":      pdf.Name("FlateDecode"),
 			"DecodeParms": pdf.Dict{"Predictor": pdf.Integer(12), "BitsPerComponent": pdf.Integer(16)},
 		}, pdf.V1_5},
+		// the filters of an external file are written, too
+		{pdf.Dict{"F": pdf.String("x.bin"), "FFilter": pdf.Name("JPXDecode")}, pdf.V1_5},
+		{pdf.Dict{
+			"F":       pdf.String("x.bin"),
+			"Filter":  pdf.Name("JBIG2Decode"),
+			"FFilter": pdf.Name("FlateDecode"),
+		}, pdf.V1_4},
 	}
 	for i, c := range cases {
 		srcX, stream := readTestStream(t, c.dict, []byte("data"))
@@ -437,12 +444,45 @@ func TestExtractStreamMalformed(t *testing.T) {
 		{"Filter": pdf.Name("NoSuchDecode")},
 		{"Filter": pdf.Array{pdf.Name("FlateDecode"), pdf.Integer(1)}},
 		{"Filter": pdf.Array{pdf.Name("FlateDecode"), pdf.Name("Crypt")}},
+		{"F": pdf.String("x.bin"), "FFilter": pdf.Name("NoSuchDecode")},
+		{"F": pdf.String("x.bin"), "Filter": pdf.Name("NoSuchDecode")},
 	}
 	for i, dict := range cases {
 		srcX, stream := readTestStream(t, dict, []byte("data"))
 		if _, err := ExtractStream(srcX, stream); err == nil {
 			t.Errorf("%d: expected error, got nil", i)
 		}
+	}
+}
+
+// TestExtractStreamUnusableF checks that a stream whose /F entry names no
+// file is kept, and that a read-write-read cycle is stable.
+func TestExtractStreamUnusableF(t *testing.T) {
+	dict := pdf.Dict{
+		"F":       pdf.String(""),
+		"FFilter": pdf.Name("FlateDecode"),
+	}
+	srcX, stream := readTestStream(t, dict, nil)
+	s, err := ExtractStream(srcX, stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dst, _ := memfile.NewPDFWriter(t, pdf.V1_7, nil)
+	rm := pdf.NewResourceManager(dst)
+	dstRef := dst.Alloc()
+	if _, err := rm.Embed(&streamCarrier{s: s, ref: dstRef, extras: pdf.Dict{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rm.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dstStream, err := pdf.CursorAt(pdf.NewExtractor(dst), nil).Stream(dstRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(stream.Dict, dstStream.Dict); diff != "" {
+		t.Errorf("round trip failed (-want +got):\n%s", diff)
 	}
 }
 

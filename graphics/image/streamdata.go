@@ -5,8 +5,6 @@ package image
 
 import (
 	"io"
-	"maps"
-	"slices"
 
 	"seehuhn.de/go/pdf"
 	"seehuhn.de/go/pdf/graphics"
@@ -23,11 +21,12 @@ type streamData struct {
 	inner    *opaque.Stream
 	maxBytes int64 // per-image decoded-size cap
 
-	// For JPXDecode images, jpx is the image stream with the filter chain
-	// cut short before JPXDecode, read through x.  JPXDecode itself is
-	// applied by [Dict.Load].
-	jpx *pdf.Stream
-	x   *pdf.Extractor
+	// For JPXDecode images, jpx is the image stream, read through x, and
+	// jpxIndex is the number of filters which come before JPXDecode in its
+	// filter chain.  JPXDecode itself is applied by [Dict.Load].
+	jpx      *pdf.Stream
+	jpxIndex int
+	x        *pdf.Extractor
 }
 
 // Pixels returns the fully decoded pixel data from the stream.  The
@@ -54,7 +53,7 @@ func (s *streamData) pixelReader() (io.ReadCloser, error) {
 	var r io.ReadCloser
 	var err error
 	if s.jpx != nil {
-		r, err = pdf.DecodeStream(s.x.R, nil, s.jpx)
+		r, err = pdf.DecodeStreamPartial(s.x.R, nil, s.jpx, s.jpxIndex)
 	} else {
 		r, err = s.inner.Reader()
 	}
@@ -124,47 +123,10 @@ func newStreamData(c pdf.Cursor, stream *pdf.Stream, jpxIndex int, maxBytes int6
 		maxBytes: maxBytes,
 	}
 	if jpxIndex >= 0 {
-		jpx, err := jpxStream(c.Extractor().R, stream, jpxIndex)
-		if err != nil {
-			return nil, err
-		}
-		data.jpx = jpx
+		data.jpx = stream
+		data.jpxIndex = jpxIndex
 		data.x = c.Extractor()
 		data.maxBytes = limits.MaxImageBytes
 	}
 	return data, nil
-}
-
-// jpxStream returns a copy of stream whose filter chain is cut short
-// before JPXDecode, which is at position jpxIndex.  The /Filter and
-// /DecodeParms entries are sliced as they stand, so that reading does not
-// depend on the version check filters apply when written.
-func jpxStream(r pdf.Getter, stream *pdf.Stream, jpxIndex int) (*pdf.Stream, error) {
-	res := *stream
-	res.Dict = maps.Clone(stream.Dict)
-	delete(res.Dict, "Filter")
-	delete(res.Dict, "DecodeParms")
-	delete(res.Dict, "DP")
-	if jpxIndex == 0 {
-		return &res, nil
-	}
-
-	// jpxIndex > 0 implies that /Filter is an array
-	filter, err := pdf.Resolve(r, stream.Dict["Filter"])
-	if err != nil {
-		return nil, err
-	}
-	parmsObj := stream.Dict["DecodeParms"]
-	if parmsObj == nil {
-		parmsObj = stream.Dict["DP"] // abbreviation used by some writers
-	}
-	parms, err := pdf.Resolve(r, parmsObj)
-	if err != nil {
-		return nil, err
-	}
-	res.Dict["Filter"] = slices.Clone(filter.(pdf.Array)[:jpxIndex])
-	if pa, ok := parms.(pdf.Array); ok && len(pa) > 0 {
-		res.Dict["DecodeParms"] = slices.Clone(pa[:min(len(pa), jpxIndex)])
-	}
-	return &res, nil
 }

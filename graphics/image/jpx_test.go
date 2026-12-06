@@ -478,6 +478,52 @@ func TestLoadJPXFilterChain(t *testing.T) {
 	}
 }
 
+// TestLoadJPXEmbeddedFile checks that a JPXDecode image is recognised and
+// loaded if the image stream takes its data from an embedded file stream,
+// named by the /F entry of the stream dictionary.
+func TestLoadJPXEmbeddedFile(t *testing.T) {
+	src := jpxTestImage(4, 3, []int{8}, 10)
+	hex := fmt.Appendf(nil, "%x>", encodeJPX(t, src))
+
+	w, _ := memfile.NewPDFWriter(t, pdf.V2_0, nil)
+	put := func(dict pdf.Dict, body []byte) pdf.Reference {
+		ref := w.Alloc()
+		if err := w.Put(ref, pdf.NewStream(dict, body)); err != nil {
+			t.Fatal(err)
+		}
+		return ref
+	}
+	embRef := put(pdf.Dict{
+		"Filter": pdf.Array{pdf.Name("ASCIIHexDecode"), pdf.Name("JPXDecode")},
+	}, hex)
+	ref := put(pdf.Dict{
+		"Type":    pdf.Name("XObject"),
+		"Subtype": pdf.Name("Image"),
+		"Width":   pdf.Integer(4),
+		"Height":  pdf.Integer(3),
+		"F": pdf.Dict{
+			"F":  pdf.String("image.jp2"),
+			"EF": pdf.Dict{"F": embRef},
+		},
+	}, nil)
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	d, err := ExtractDict(pdf.CursorAt(pdf.NewExtractor(w), nil), ref, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := d.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := expectPix(planesOf(src), 8, []float64{0, 1})
+	if diff := cmp.Diff(want, data.Pix); diff != "" {
+		t.Errorf("pixels differ (-want +got):\n%s", diff)
+	}
+}
+
 func TestToRGBAAlpha(t *testing.T) {
 	d := NewData(color.SpaceDeviceGray, 2, 1)
 	d.Pix[0], d.Pix[1] = 1, 0.5

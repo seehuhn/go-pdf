@@ -267,8 +267,8 @@ func (c Cursor) ReadAll(obj Object, maxBytes int64) ([]byte, error) {
 	return ReadAll(c.x.R, c.path, stm, maxBytes)
 }
 
-// Filters returns the decoded filter chain described by the stream dictionary
-// dict.
+// Filters returns the filters which apply to the data of a stream with the
+// dictionary dict, see [GetFilters].
 func (c Cursor) Filters(dict Dict) ([]Filter, error) {
 	return GetFilters(c.x.R, c.path, dict)
 }
