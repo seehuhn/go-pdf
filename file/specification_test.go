@@ -682,6 +682,48 @@ func TestSpecificationEmbeddedWithoutName(t *testing.T) {
 	}
 }
 
+// TestSpecificationDirectWithEmbeddedFile checks that a direct file
+// specification with an /EF entry, which must be indirect, can be read and
+// written back.
+func TestSpecificationDirectWithEmbeddedFile(t *testing.T) {
+	w, _ := memfile.NewPDFWriter(t, pdf.V1_7, nil)
+	emb := w.Alloc()
+	err := w.Put(emb, pdf.NewStream(pdf.Dict{"Type": pdf.Name("EmbeddedFile")}, []byte("content")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dict := pdf.Dict{
+		"Type": pdf.Name("Filespec"),
+		"F":    pdf.String("a.txt"),
+		"EF":   pdf.Dict{"F": emb},
+	}
+
+	x := pdf.NewExtractor(w)
+	spec1, err := ExtractSpecification(pdf.CursorAt(x, nil), dict, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rm := pdf.NewResourceManager(w)
+	obj, err := rm.Embed(spec1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rm.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	spec2, err := pdf.CursorAt(x, nil).Decode(obj, ExtractSpecification)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(spec1, spec2, cmp.Comparer(func(a, b *Stream) bool {
+		return a.Equal(b)
+	})); diff != "" {
+		t.Errorf("round trip failed (-want +got):\n%s", diff)
+	}
+}
+
 // TestCanBeAFErrors verifies that CanBeAF reports write-side errors, never
 // malformed-file errors.
 func TestCanBeAFErrors(t *testing.T) {

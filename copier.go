@@ -18,7 +18,8 @@ import (
 //
 // A stream is copied in its encoded form.  A stream whose data is stored
 // outside the stream (/F entry) is copied as it stands, unless the target
-// file was created with [WriterOptions.InlineExternal].
+// file was created with [WriterOptions.InlineExternal].  Even then, the
+// /F entry of a sound object is kept.
 type Copier struct {
 	// trans maps source references to their copies.  If the source or the
 	// destination encrypts embedded file streams differently from other
@@ -143,7 +144,7 @@ func (c *Copier) copyStream(x *Stream, embeddedFile bool) (*Stream, error) {
 	if embeddedFile {
 		x = x.AsEmbeddedFile()
 	}
-	if c.w.inlineExternal && x.Dict["F"] != nil {
+	if c.w.inlineExternal && x.Dict["F"] != nil && !isSound(x.Dict) {
 		res, err := c.copyStreamInline(x)
 		if !IsMalformed(err) {
 			return res, err
@@ -197,6 +198,19 @@ func (c *Copier) copyStream(x *Stream, embeddedFile bool) (*Stream, error) {
 		stripLeadingCrypt(res.Dict)
 	}
 	return res, nil
+}
+
+// isSound reports whether a stream dictionary may belong to a sound object.
+// The data of a sound with an /F entry is a sound file and, once inlined,
+// would be read as samples.  Sound objects require /R, and few other streams
+// have it, hint streams being one example.  A stream wrongly matched only
+// keeps its /F entry.
+func isSound(dict Dict) bool {
+	if dict["R"] == nil {
+		return false
+	}
+	t, ok := dict["Type"].(Name)
+	return !ok || t == "Sound"
 }
 
 // copyStreamInline copies a stream which has an /F entry, storing the data
@@ -387,7 +401,11 @@ func (c *Copier) CopyArray(obj Array) (Array, error) {
 }
 
 func (c *Copier) copyArray(obj Array, role copyRole) (Array, error) {
-	var res Array
+	// a nil Array is written as null and an empty one as [], so both are kept
+	if obj == nil {
+		return nil, nil
+	}
+	res := make(Array, 0, len(obj))
 	for i, val := range obj {
 		var repl Native
 		if val != nil {

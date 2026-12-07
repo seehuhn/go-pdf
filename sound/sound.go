@@ -4,10 +4,10 @@
 package sound
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"math"
 
 	"seehuhn.de/go/pdf"
@@ -64,20 +64,22 @@ type Sound struct {
 	// are translated when the Sound is embedded into a different file.
 	CompressionParams *opaque.Object
 
-	// Data is the source of the sample bytes.  Use [InlineSource] for
+	// Data is the source of the sound data.  Use [InlineSource] for
 	// samples stored inside the PDF file or [ExternalFileSource] for
-	// samples stored in an external file.
+	// a sound file stored outside the PDF file.  The source returned by
+	// [Extract] for a sound read from a PDF file keeps the stream encoding.
 	Data Source
 }
 
-// Source supplies the sample data for a [Sound].  The two user-facing
-// implementations are [InlineSource] and [ExternalFileSource].  A third,
-// internal implementation is returned by [Extract] for sounds read from
-// a PDF file; it preserves the original stream encoding on re-write.
+// Source supplies the data for a [Sound].  The two user-facing
+// implementations are [InlineSource] and [ExternalFileSource].  Other
+// implementations are returned by [Extract] for sounds read from
+// a PDF file; they preserve the original stream encoding on re-write.
 type Source interface {
 	// Reader returns a reader that yields the decoded sample bytes.
-	// For [ExternalFileSource], an error is returned: the external file
-	// holds a self-describing sound file rather than sample bytes.
+	// If the data is a sound file rather than samples, see [Sound.IsFile],
+	// an error is returned.  Use [Sound.OpenFile] to read a sound file.
+	// The caller closes the reader.
 	Reader() (io.ReadCloser, error)
 
 	// WriteStream opens the sound data stream on ref, writes its body,
@@ -93,7 +95,9 @@ type Source interface {
 // InlineSource holds sound sample data stored inside the PDF file.
 type InlineSource struct {
 	// WriteData writes the sample bytes (post-decode) to w.
-	// It must not be nil.
+	// It must not be nil.  It is called each time the sound is embedded or
+	// its samples are read, and must write the same bytes each time.  It
+	// must return once a write to w fails.
 	WriteData func(w io.Writer) error
 
 	// Filter is the stream filter chain applied to the sample bytes
@@ -101,17 +105,79 @@ type InlineSource struct {
 	Filter []pdf.Filter
 }
 
-// Reader implements [Source] by running [WriteData] into an in-memory
-// buffer.
+// Reader implements [Source].  The samples are produced as the reader is
+// read: WriteData runs during calls to Read, never concurrently with the
+// caller, and an error it returns is reported by Read.  Closing the reader
+// before the end makes the pending write to w fail.
 func (s *InlineSource) Reader() (io.ReadCloser, error) {
 	if s.WriteData == nil {
 		return nil, errors.New("sound: InlineSource.WriteData is nil")
 	}
-	var buf bytes.Buffer
-	if err := s.WriteData(&buf); err != nil {
-		return nil, err
+	r := &inlineReader{}
+	r.next, r.stop = iter.Pull(func(yield func([]byte) bool) {
+		r.writeErr = s.WriteData(yieldWriter(yield))
+	})
+	return r, nil
+}
+
+// inlineReader turns the writes of InlineSource.WriteData into reads.
+type inlineReader struct {
+	next     func() ([]byte, bool)
+	stop     func()
+	writeErr error  // the result of WriteData
+	buf      []byte // the part of the current write not yet read
+	err      error  // the error for all further reads
+}
+
+// Read implements [io.Reader].
+func (r *inlineReader) Read(p []byte) (int, error) {
+	for len(r.buf) == 0 {
+		if r.err != nil {
+			return 0, r.err
+		}
+		chunk, ok := r.next()
+		if !ok {
+			r.err = r.writeErr
+			if r.err == nil {
+				r.err = io.EOF
+			}
+			continue
+		}
+		r.buf = chunk
 	}
-	return io.NopCloser(&buf), nil
+	n := copy(p, r.buf)
+	r.buf = r.buf[n:]
+	return n, nil
+}
+
+// Close implements [io.Closer].
+func (r *inlineReader) Close() error {
+	r.stop()
+	r.buf = nil
+	if r.err == nil {
+		r.err = errReaderClosed
+	}
+	return nil
+}
+
+// errReaderClosed is the error of a read or of a pending write after the
+// reader was closed.
+var errReaderClosed = errors.New("sound: reader closed")
+
+// yieldWriter passes each write to an iter.Pull consumer.  The slice stays
+// valid while the consumer reads it, since Write returns only when the
+// consumer asks for the next one.
+type yieldWriter func([]byte) bool
+
+// Write implements [io.Writer].
+func (y yieldWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if !y(p) {
+		return 0, errReaderClosed
+	}
+	return len(p), nil
 }
 
 // WriteStream implements [Source].
@@ -130,14 +196,13 @@ func (s *InlineSource) WriteStream(e *pdf.EmbedHelper, ref pdf.Reference, dict p
 	return stm.Close()
 }
 
-// ExternalFileSource refers to sound sample data stored in an external
-// file.  The file format must be self-describing (e.g. AIFF, RIFF/.wav,
-// or .au); the PDF processor does not interpret format-specific
-// parameters from the [Sound] dictionary in this case.
+// ExternalFileSource is used to write a sound whose data is a sound file
+// stored outside the stream.  The file format must be self-describing (e.g.
+// AIFF, RIFF/.wav, or .au); the PDF processor does not interpret
+// format-specific parameters from the [Sound] dictionary in this case.
 //
-// To load the file, pass File.ExternalRef(pdf.ExternalMedia) to the
-// OpenExternal method of a [pdf.ExternalFiles], for example the one given in
-// [pdf.ReaderOptions].
+// A sound read from a PDF file does not use this type.  To read the sound
+// file, use [Sound.OpenFile].
 type ExternalFileSource struct {
 	// File describes the external sound file.  It must not be nil.
 	File *file.Specification
@@ -154,7 +219,6 @@ type ExternalFileSource struct {
 
 // Reader implements [Source].  The external file holds a self-describing
 // sound file rather than sample bytes, so Reader always returns an error.
-// See [ExternalFileSource] for how to load the file.
 func (s *ExternalFileSource) Reader() (io.ReadCloser, error) {
 	return nil, errors.New("sound: cannot read sample data from ExternalFileSource")
 }
@@ -273,18 +337,29 @@ func Extract(c pdf.Cursor, obj pdf.Object, _ bool) (*Sound, error) {
 		res.CompressionParams = opaque.Extract(c.Extractor(), cp)
 	}
 
-	// ExternalFile (F) — optional.  When present, the sample data lives
-	// in an external file; the inline stream body is ignored.
-	externalFile, err := c.DecodeOptional(stream.Dict["F"], file.ExtractSpecification)
-	if err != nil {
+	// ExternalFile (F) — optional.  When present, the stream data is a sound
+	// file stored outside the stream, and the stream body is ignored.  An /F
+	// entry which cannot be read leaves the data unavailable; the body is
+	// never used in its place.
+	fileEntry, err := c.Resolve(stream.Dict["F"])
+	if err != nil && !pdf.IsMalformed(err) {
 		return nil, err
 	}
-	if externalFile != nil {
-		filters, err := extfilter.ExternalFilters(c, stream.Dict)
+	if fileEntry != nil || err != nil {
+		src := &fileSource{x: c.Extractor(), stream: stream}
+		spec, err := c.DecodeOptional(stream.Dict["F"], file.ExtractSpecification)
 		if err != nil {
 			return nil, err
 		}
-		res.Data = &ExternalFileSource{File: externalFile, Filter: filters}
+		filters, err := extfilter.ExternalFilters(c, stream.Dict)
+		if err != nil && !pdf.IsMalformed(err) {
+			return nil, err
+		}
+		if spec != nil && err == nil {
+			src.spec = spec
+			src.filters = filters
+		}
+		res.Data = src
 	} else {
 		inner, err := opaque.ExtractStream(c.Extractor(), stream)
 		if err != nil {

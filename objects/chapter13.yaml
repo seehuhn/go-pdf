@@ -2732,7 +2732,7 @@ types:
     introduced: '1.2'
     refTypes:
     - FileSpecification
-    notes: "implemented via the Sound.Data field; an *ExternalFileSource carries the file specification"
+    notes: "implemented via the Sound.Data field; a sound read from a file keeps the file specification and is opened with Sound.OpenFile; user code writes one with an *ExternalFileSource"
   - goName:
     pdfKey: FFilter
     pdfType: array;name

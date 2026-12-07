@@ -597,6 +597,66 @@ func TestCopierInlineExternal(t *testing.T) {
 	}
 }
 
+// TestCopierInlineExternalSound checks that, with
+// [pdf.WriterOptions.InlineExternal], a stream which looks like a sound object
+// keeps its /F entry, and other streams with an /F entry are inlined.
+func TestCopierInlineExternalSound(t *testing.T) {
+	plain := []byte("external data")
+	fsys := fstest.MapFS{"plain.bin": {Data: plain}}
+
+	tests := []struct {
+		name    string
+		dict    pdf.Dict
+		inlined bool
+	}{
+		{"sound", pdf.Dict{"R": pdf.Integer(8000)}, false},
+		{"sound with type", pdf.Dict{"R": pdf.Integer(8000), "Type": pdf.Name("Sound")}, false},
+		{"other type", pdf.Dict{"R": pdf.Integer(8000), "Type": pdf.Name("XObject")}, true},
+		{"no rate", pdf.Dict{}, true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			dict := maps.Clone(test.dict)
+			dict["F"] = pdf.String("plain.bin")
+			var ref pdf.Reference
+			data := buildExternalFile(t, nil, func(w *pdf.Writer) {
+				ref = w.Alloc()
+				putJunkStream(t, w, ref, dict)
+			})
+			src := openExternalReader(t, data, &pdf.ReaderOptions{
+				ExternalFiles: pdf.FSExternalFiles(fsys),
+			})
+
+			w, mem := memfile.NewPDFWriter(t, pdf.V1_7, &pdf.WriterOptions{InlineExternal: true})
+			newRef, err := pdf.NewCopier(w, src).CopyReference(ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			dst := openExternalReader(t, mem.Data, &pdf.ReaderOptions{
+				ExternalFiles: pdf.FSExternalFiles(fsys),
+			})
+			obj, err := pdf.Resolve(dst, newRef)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if has := obj.(*pdf.Stream).Dict["F"] != nil; has == test.inlined {
+				t.Errorf("/F entry present: %t, want %t", has, !test.inlined)
+			}
+			got, err := decodeRef(t, dst, newRef)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, plain) {
+				t.Errorf("got %q, want %q", got, plain)
+			}
+		})
+	}
+}
+
 // growingFiles serves files whose Stat method reports only the first
 // size bytes of data, as for a file which grows after it was opened.
 type growingFiles struct {

@@ -292,7 +292,9 @@ func ExtractSpecification(c pdf.Cursor, obj pdf.Object, isDirect bool) (*Specifi
 		}
 	}
 
-	spec.SingleUse = isDirect
+	// a specification with EF or RF must be indirect, also where the file
+	// gave it directly
+	spec.SingleUse = isDirect && spec.EmbeddedFiles == nil && spec.RelatedFiles == nil
 
 	return spec, nil
 }

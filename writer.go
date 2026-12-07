@@ -81,6 +81,9 @@ type WriterOptions struct {
 	// [ReaderOptions.ExternalFiles], not with the ExternalFiles field above.
 	// Where the data cannot be read, the stream is copied with its /F
 	// entry, so that a reader with access to the data can still use it.
+	//
+	// The /F entry of a sound object is always kept, since the data of such
+	// a stream is a sound file and not samples.
 	InlineExternal bool
 }
 

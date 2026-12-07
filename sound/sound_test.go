@@ -5,9 +5,11 @@ package sound
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"maps"
 	"testing"
+	"testing/iotest"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -323,12 +325,12 @@ func roundTripTest(t *testing.T, tc roundTripCase) {
 			t.Errorf("sample bytes mismatch")
 		}
 	} else {
-		ext, ok := got.Data.(*ExternalFileSource)
-		if !ok {
-			t.Fatalf("expected *ExternalFileSource, got %T", got.Data)
+		if !got.IsFile() {
+			t.Fatalf("expected a sound file, got %T", got.Data)
 		}
 		wantExt := tc.sound.Data.(*ExternalFileSource)
-		if diff := cmp.Diff(wantExt, ext); diff != "" {
+		spec, filters := fileSourceInfo(t, got.Data)
+		if diff := cmp.Diff(wantExt, &ExternalFileSource{File: spec, Filter: filters}); diff != "" {
 			t.Errorf("external file mismatch (-want +got):\n%s", diff)
 		}
 	}
@@ -846,7 +848,7 @@ func FuzzRoundTrip(f *testing.F) {
 		// depend on the source PDF's stream remaining valid.
 		var firstSamples []byte
 		var external bool
-		if _, ok := first.Data.(*ExternalFileSource); ok {
+		if first.IsFile() {
 			external = true
 		} else {
 			rd, err := first.Data.Reader()
@@ -895,14 +897,13 @@ func FuzzRoundTrip(f *testing.F) {
 		}
 
 		if external {
-			firstExt, ok := first.Data.(*ExternalFileSource)
-			if !ok {
-				t.Fatalf("first source changed type to %T", first.Data)
-			}
-			secondExt, ok := second.Data.(*ExternalFileSource)
-			if !ok {
+			if !second.IsFile() {
 				t.Fatalf("external source became %T", second.Data)
 			}
+			firstSpec, firstFilters := fileSourceInfo(t, first.Data)
+			secondSpec, secondFilters := fileSourceInfo(t, second.Data)
+			firstExt := &ExternalFileSource{File: firstSpec, Filter: firstFilters}
+			secondExt := &ExternalFileSource{File: secondSpec, Filter: secondFilters}
 			if diff := cmp.Diff(firstExt, secondExt); diff != "" {
 				t.Errorf("external file diverges (-first +second):\n%s", diff)
 			}
@@ -921,4 +922,98 @@ func FuzzRoundTrip(f *testing.F) {
 			}
 		}
 	})
+}
+
+// TestInlineSourceReader checks that the reader yields the bytes WriteData
+// writes in pieces of varying size, following the [io.Reader] contract.
+func TestInlineSourceReader(t *testing.T) {
+	want := make([]byte, 1<<20)
+	for i := range want {
+		want[i] = byte(i * 7)
+	}
+	src := &InlineSource{
+		WriteData: func(w io.Writer) error {
+			rest := want
+			for size := 0; len(rest) > 0; size = (size + 37) % 1000 {
+				n := min(size, len(rest))
+				if _, err := w.Write(rest[:n]); err != nil {
+					return err
+				}
+				rest = rest[n:]
+			}
+			return nil
+		},
+	}
+
+	rc, err := src.Reader()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	if err := iotest.TestReader(rc, want); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestInlineSourceReaderError checks that an error from WriteData is
+// reported after the bytes written before it.
+func TestInlineSourceReaderError(t *testing.T) {
+	errWrite := errors.New("write failed")
+	src := &InlineSource{
+		WriteData: func(w io.Writer) error {
+			if _, err := w.Write([]byte("abc")); err != nil {
+				return err
+			}
+			return errWrite
+		},
+	}
+
+	rc, err := src.Reader()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	got, err := io.ReadAll(rc)
+	if !errors.Is(err, errWrite) {
+		t.Errorf("got error %v, want %v", err, errWrite)
+	}
+	if string(got) != "abc" {
+		t.Errorf("got %q, want %q", got, "abc")
+	}
+}
+
+// TestInlineSourceReaderClose checks that closing the reader early makes the
+// pending write fail, so that WriteData returns.
+func TestInlineSourceReaderClose(t *testing.T) {
+	var returned bool
+	var writeErr error
+	src := &InlineSource{
+		WriteData: func(w io.Writer) error {
+			defer func() { returned = true }()
+			for {
+				if _, err := w.Write([]byte("data")); err != nil {
+					writeErr = err
+					return err
+				}
+			}
+		},
+	}
+
+	rc, err := src.Reader()
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 10)
+	if _, err := io.ReadFull(rc, buf); err != nil {
+		t.Fatal(err)
+	}
+	if err := rc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !returned {
+		t.Error("WriteData still running after Close")
+	}
+	if writeErr == nil {
+		t.Error("pending write succeeded after Close")
+	}
 }

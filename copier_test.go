@@ -612,3 +612,81 @@ func TestCopierExpandsAbbreviations(t *testing.T) {
 		t.Errorf("got %q, want %q", got, payload)
 	}
 }
+
+// TestCopierEmptyArray checks that an empty array is copied as an empty
+// array, not as null.
+func TestCopierEmptyArray(t *testing.T) {
+	objs := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [] /Count 0 >>",
+		"<< /A [] /B [[]] >>",
+	}
+	data := buildRawPDF(objs, 0)
+	src, err := NewReader(bytes.NewReader(data), int64(len(data)), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	buf := &bytes.Buffer{}
+	w, err := NewWriter(buf, V1_7, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := NewCopier(w, src).CopyReference(NewReference(3, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := addPage(w); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	dst, err := NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := NewCursor(dst).Dict(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Dict{"A": Array{}, "B": Array{Array{}}}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("copy failed (-want +got):\n%s", diff)
+	}
+}
+
+// TestCopierNilArray checks that a nil array, which is written as null, is
+// not turned into an empty array.
+func TestCopierNilArray(t *testing.T) {
+	data := buildRawPDF([]string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [] /Count 0 >>",
+	}, 0)
+	src, err := NewReader(bytes.NewReader(data), int64(len(data)), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := NewWriter(&bytes.Buffer{}, V1_7, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewCopier(w, src)
+
+	arr, err := c.CopyArray(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if arr != nil {
+		t.Errorf("got %#v, want nil", arr)
+	}
+
+	dict, err := c.CopyDict(Dict{"A": Array(nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, ok := dict["A"].(Array); ok && a != nil {
+		t.Errorf("got %#v, want nil", dict["A"])
+	}
+}
