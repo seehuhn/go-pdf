@@ -505,6 +505,8 @@ func TestUpdateRebuiltXRef(t *testing.T) {
 		{name: "header junk", version: V1_7, compressed: true, junk: "JUNK\n", wantVersion: V1_7},
 		{name: "encrypted", version: V1_7, password: "u", wantVersion: V1_7,
 			wopt: &WriterOptions{UserPassword: "u", OwnerPassword: "o"}},
+		{name: "encrypted object streams", version: V1_7, compressed: true, password: "u",
+			wantVersion: V1_7, wopt: &WriterOptions{UserPassword: "u", OwnerPassword: "o"}},
 		{name: "raised to 1.5", version: V1_7, header: "1.4", compressed: true,
 			human: true, wantVersion: V1_5},
 		{name: "raised from 1.3", version: V1_7, header: "1.3", compressed: true,

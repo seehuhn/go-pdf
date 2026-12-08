@@ -162,7 +162,10 @@ func newReaderFromXRef(data io.ReaderAt, size int64, opt *ReaderOptions) (*Reade
 	r.xref = xref // Now we can install the real xref table.
 	r.objstms = newObjstmCache()
 
-	if err := r.decodeTrailerCore(trailer, opt); err != nil {
+	if err := r.decodeEncryption(trailer, opt); err != nil {
+		return nil, err
+	}
+	if err := r.decodeDocument(trailer); err != nil {
 		return nil, err
 	}
 
@@ -171,12 +174,13 @@ func newReaderFromXRef(data io.ReaderAt, size int64, opt *ReaderOptions) (*Reade
 	return r, nil
 }
 
-// decodeTrailerCore initialises the encryption context, document ID,
-// document catalog and document info dictionary of r from a trailer
-// dictionary.  It contains the parts of the file-opening sequence shared by
-// NewReader and (*FileInfo).MakeReader; the two differ in how they obtain
-// the trailer and how they clean it up afterwards.
-func (r *Reader) decodeTrailerCore(trailer Dict, opt *ReaderOptions) error {
+// decodeEncryption initialises the encryption context of r from a trailer
+// dictionary, together with the document ID where the trailer holds it
+// directly.  Together with decodeDocument, which must follow, it contains
+// the parts of the file-opening sequence shared by NewReader and
+// (*FileInfo).MakeReader; the two differ in how they obtain the trailer
+// and how they clean it up afterwards.
+func (r *Reader) decodeEncryption(trailer Dict, opt *ReaderOptions) error {
 	// Malformed parts are dropped below; read errors are passed on.
 	IDObj := trailer["ID"]
 	r.meta.ID = getIDDirect(IDObj)
@@ -217,7 +221,15 @@ func (r *Reader) decodeTrailerCore(trailer Dict, opt *ReaderOptions) error {
 			r.meta.Encryption = r.enc.publicInfo()
 		}
 	}
-	if r.meta.ID == nil && IDObj != nil {
+	return nil
+}
+
+// decodeDocument completes the work of decodeEncryption: it reads an
+// indirect document ID, the document catalog and the document info
+// dictionary of r.
+func (r *Reader) decodeDocument(trailer Dict) error {
+	// Malformed parts are dropped below; read errors are passed on.
+	if IDObj := trailer["ID"]; r.meta.ID == nil && IDObj != nil {
 		// If the file is not encrypted, ID may be an indirect object.
 		var err error
 		r.meta.ID, err = r.getID(IDObj)

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -129,7 +128,7 @@ func (fi *FileInfo) MakeReader(opt *ReaderOptions) (*Reader, error) {
 	r.headerOffset = fi.PDFStart
 	r.meta.Version = fi.HeaderVersion
 
-	r.xref = fi.makeXRef(opt.ExternalFiles)
+	r.xref = fi.makeXRef()
 	r.objstms = newObjstmCache()
 
 	// Record the cross-reference streams the rebuilt table points to.
@@ -141,7 +140,7 @@ func (fi *FileInfo) MakeReader(opt *ReaderOptions) (*Reader, error) {
 				continue
 			}
 			entry := r.xref[obj.Number()]
-			if entry == nil || entry.InStream != 0 || entry.Pos != obj.ObjStart-fi.PDFStart {
+			if entry == nil || entry.Pos != obj.ObjStart-fi.PDFStart {
 				continue
 			}
 			r.unencrypted[obj.Reference] = true
@@ -155,7 +154,12 @@ func (fi *FileInfo) MakeReader(opt *ReaderOptions) (*Reader, error) {
 	}
 	trailer := documentTrailer(raw)
 
-	if err := r.decodeTrailerCore(trailer, opt); err != nil {
+	if err := r.decodeEncryption(trailer, opt); err != nil {
+		return nil, err
+	}
+	// object streams are encrypted, so they are read only now
+	fi.addObjStmEntries(r)
+	if err := r.decodeDocument(trailer); err != nil {
 		return nil, err
 	}
 	r.meta.Trailer = trailer
@@ -395,104 +399,9 @@ func (fi *FileInfo) makeSafeGetInt() getIntFn {
 	return getInt
 }
 
-// sequentialGetter adapts a FileInfo to the Getter interface, so the object
-// stream decoder can resolve indirect references (e.g. an indirect stream
-// /Length) during a sequential scan.
-type sequentialGetter struct {
-	fi   *FileInfo
-	ver  Version
-	seen map[Reference]bool
-}
-
-func (g *sequentialGetter) GetMeta() *MetaInfo {
-	return &MetaInfo{Version: g.ver}
-}
-
-func (g *sequentialGetter) Get(ref Reference, _ bool) (Native, error) {
-	if g.seen[ref] {
-		return nil, &MalformedFileError{Err: errors.New("circular reference")}
-	}
-	objInfo := g.fi.findObject(ref)
-	if objInfo == nil {
-		return nil, &MalformedFileError{
-			Err: fmt.Errorf("object %s not found", ref),
-			Loc: []string{"object stream lookup"},
-		}
-	}
-	g.seen[ref] = true
-	defer delete(g.seen, ref)
-	x, _, err := g.fi.doRead(objInfo, g.fi.makeSafeGetInt(), false)
-	if err != nil {
-		return nil, err
-	}
-	native, ok := x.(Native)
-	if !ok {
-		return nil, &MalformedFileError{Err: fmt.Errorf("object %s is not a PDF value", ref)}
-	}
-	return native, nil
-}
-
-// decodeObjStmIndex decodes an object stream found during the sequential
-// scan and returns its index: one entry per contained object, holding the
-// object number and its absolute byte offset within the decoded body.
-// The argument ext loads the data of an object stream with an /F entry.
-func (fi *FileInfo) decodeObjStmIndex(objInfo *FileObject, ext ExternalFiles) ([]stmObj, error) {
-	x, err := fi.Read(objInfo)
-	if err != nil {
-		return nil, err
-	}
-	stm, ok := x.(*Stream)
-	if !ok {
-		return nil, &MalformedFileError{Err: errors.New("not a stream")}
-	}
-	stm.ext = ext
-	N, ok := stm.Dict["N"].(Integer)
-	if !ok || N < 0 || N > 10000 {
-		return nil, &MalformedFileError{Err: errors.New("no valid /N")}
-	}
-	first, ok := stm.Dict["First"].(Integer)
-	if !ok || first < 0 {
-		return nil, &MalformedFileError{Err: errors.New("no valid /First")}
-	}
-
-	getter := &sequentialGetter{fi: fi, ver: fi.HeaderVersion, seen: make(map[Reference]bool)}
-
-	in, err := decodeStream(getter, nil, stm, allFilters, false)
-	if err != nil {
-		return nil, err
-	}
-	defer in.Close()
-
-	s := newScanner(in, nil, nil)
-	idx := make([]stmObj, N)
-	for i := range int(N) {
-		no, err := s.ReadInteger()
-		if err != nil {
-			return nil, eofToMalformed(err, "object stream index")
-		}
-		offs, err := s.ReadInteger()
-		if err != nil {
-			return nil, eofToMalformed(err, "object stream index")
-		}
-		if no < 0 || no > math.MaxUint32 || offs < 0 || offs > math.MaxInt {
-			return nil, &MalformedFileError{Err: errors.New("invalid object number or offset")}
-		}
-		idx[i].number = uint32(no)
-		idx[i].offs = int(offs)
-	}
-	for i := range idx {
-		x := idx[i].offs + int(first)
-		if x < idx[i].offs { // check for integer overflow
-			return nil, &MalformedFileError{Err: errors.New("invalid object offset")}
-		}
-		idx[i].offs = x
-	}
-	return idx, nil
-}
-
-// makeXRef builds the cross-reference table from the objects found by the
-// scan.  The argument ext loads the data of object streams with an /F entry.
-func (fi *FileInfo) makeXRef(ext ExternalFiles) map[uint32]*xRefEntry {
+// makeXRef builds the cross-reference table from the objects the scan
+// found outside object streams.
+func (fi *FileInfo) makeXRef() map[uint32]*xRefEntry {
 	xref := make(map[uint32]*xRefEntry)
 	for _, section := range fi.Sections {
 		for _, obj := range section.Objects {
@@ -509,31 +418,67 @@ func (fi *FileInfo) makeXRef(ext ExternalFiles) map[uint32]*xRefEntry {
 				Generation: obj.Reference.Generation(),
 			}
 		}
+	}
+	return xref
+}
 
-		// Objects compressed inside object streams: record each contained
-		// object which is not already present in the cross-reference table.
+// addObjStmEntries adds the objects inside the object streams the scan
+// found to the cross-reference table of r, where the table has no entry
+// for them yet.  The object streams are read through r, so its encryption
+// context must be set up.
+func (fi *FileInfo) addObjStmEntries(r *Reader) {
+	g := directGetter{r}
+	getInt := safeGetInteger(g, false)
+	for _, section := range fi.Sections {
 		for _, osi := range section.ObjectStreams {
 			if osi.Broken {
 				continue
 			}
-			idx, err := fi.decodeObjStmIndex(osi, ext)
-			if err != nil {
-				continue // best effort: the file is damaged anyway
+			// a stream which a later object replaced cannot be reached
+			entry := r.xref[osi.Number()]
+			if entry == nil || entry.Pos != osi.ObjStart-fi.PDFStart {
+				continue
 			}
+
+			// best effort: the file is damaged anyway
+			obj, err := r.Get(osi.Reference, false)
+			stm, ok := obj.(*Stream)
+			if err != nil || !ok {
+				continue
+			}
+			_, idx, err := r.objstms.load(g, osi.Reference, stm, getInt)
+			if err != nil {
+				continue
+			}
+
 			for pairIdx, so := range idx {
 				if so.number == 0 || int64(so.number) >= maxXRefSize {
 					continue
 				}
-				if _, exists := xref[so.number]; !exists {
-					xref[so.number] = &xRefEntry{
-						InStream: NewReference(osi.Reference.Number(), osi.Reference.Generation()),
+				if _, exists := r.xref[so.number]; !exists {
+					r.xref[so.number] = &xRefEntry{
+						InStream: osi.Reference,
 						Pos:      int64(pairIdx),
 					}
 				}
 			}
 		}
 	}
-	return xref
+}
+
+// directGetter reads objects through a Reader whose table holds only the
+// objects outside object streams.  An object missing from the table is an
+// error rather than null, since it may lie in an object stream not yet
+// indexed: a stream whose dictionary needs such an object is skipped, so
+// that nothing is decoded, and cached, under a reading the full table
+// would not give.
+type directGetter struct{ *Reader }
+
+func (g directGetter) Get(ref Reference, _ bool) (Native, error) {
+	if g.xref[ref.Number()].IsFree() {
+		return nil, &MalformedFileError{Err: fmt.Errorf("object %s not found", ref)}
+	}
+	return g.Reader.Get(ref, false)
 }
 
 func (fi *FileInfo) getTrailer() (Dict, error) {

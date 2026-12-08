@@ -931,6 +931,30 @@ func TestNewReaderRebuildEncrypted(t *testing.T) {
 	}
 }
 
+// TestNewReaderRebuildEncryptedObjStm checks that the objects inside the
+// encrypted object streams of a file are found when its cross-reference
+// table is rebuilt.
+func TestNewReaderRebuildEncryptedObjStm(t *testing.T) {
+	wopt := &WriterOptions{UserPassword: "u", OwnerPassword: "o"}
+	bad, refs := damagedFile(t, V1_7, wopt, true, "")
+
+	r, err := NewReader(bytes.NewReader(bad), int64(len(bad)), &ReaderOptions{Password: "u"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.startXRef != 0 {
+		t.Fatal("the test file opens through its cross-reference table")
+	}
+	for i, want := range []Name{"keep", "old", "drop"} {
+		if r.xref[refs[i].Number()].InStream == 0 {
+			t.Errorf("object %s is not in an object stream", refs[i])
+		}
+		if obj, err := r.Get(refs[i], true); err != nil || obj != want {
+			t.Errorf("object %s reads as %v, %v, want %s", refs[i], obj, err, want)
+		}
+	}
+}
+
 func TestReaderFileSize(t *testing.T) {
 	buf := &bytes.Buffer{}
 	w, err := NewWriter(buf, V1_7, nil)
