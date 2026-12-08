@@ -902,17 +902,17 @@ func TestLinkFreeEntries(t *testing.T) {
 	used := func() *xRefEntry { return &xRefEntry{Pos: 100} }
 
 	// new file: every free entry below generation 65535 joins the list
-	w := &Writer{xref: map[uint32]*xRefEntry{
+	xref := map[uint32]*xRefEntry{
 		0: free(maxGeneration, 0), 1: used(), 2: free(1, 0), 3: free(maxGeneration, 0), 4: free(2, 0),
-	}}
-	w.linkFreeEntries()
-	if diff := cmp.Diff([]uint32{2, 4}, freeListOf(t, w.xref)); diff != "" {
+	}
+	linkFreeEntries(xref, nil)
+	if diff := cmp.Diff([]uint32{2, 4}, freeListOf(t, xref)); diff != "" {
 		t.Errorf("new file: free list (-want +got):\n%s", diff)
 	}
 
 	// update: base list is 0 -> 2 -> 5 -> 8 -> 0
-	newBase := func() *Reader {
-		return &Reader{xref: map[uint32]*xRefEntry{
+	newBase := func() map[uint32]*xRefEntry {
+		return map[uint32]*xRefEntry{
 			0: free(maxGeneration, 2),
 			1: used(),
 			2: free(3, 5),
@@ -922,50 +922,50 @@ func TestLinkFreeEntries(t *testing.T) {
 			6: used(),
 			7: used(),
 			8: free(1, 0),
-		}}
+		}
 	}
 	base := newBase()
-	w = &Writer{base: base, xref: map[uint32]*xRefEntry{
+	xref = map[uint32]*xRefEntry{
 		4: free(1, 0),             // freed in this session
 		5: used(),                 // resurrected in this session
 		6: free(maxGeneration, 0), // generation exhausted, stays out of the list
 		7: free(1, 0),             // freed in this session
-	}}
-	w.linkFreeEntries()
-	merged := maps.Clone(base.xref)
-	maps.Copy(merged, w.xref)
+	}
+	linkFreeEntries(xref, base)
+	merged := maps.Clone(base)
+	maps.Copy(merged, xref)
 	if diff := cmp.Diff([]uint32{4, 7, 2, 8}, freeListOf(t, merged)); diff != "" {
 		t.Errorf("update: free list (-want +got):\n%s", diff)
 	}
 	// entry 0 and entry 2 change their next-free number, entry 8 does not
-	gotNums := slices.Sorted(maps.Keys(w.xref))
+	gotNums := slices.Sorted(maps.Keys(xref))
 	if diff := cmp.Diff([]uint32{0, 2, 4, 5, 6, 7}, gotNums); diff != "" {
 		t.Errorf("update: restated entries (-want +got):\n%s", diff)
 	}
-	if diff := cmp.Diff(newBase().xref, base.xref); diff != "" {
+	if diff := cmp.Diff(newBase(), base); diff != "" {
 		t.Errorf("update: original table changed (-want +got):\n%s", diff)
 	}
 
 	// nothing freed or resurrected: the section stays as it is
-	w = &Writer{base: newBase(), xref: map[uint32]*xRefEntry{1: used()}}
-	w.linkFreeEntries()
-	if len(w.xref) != 1 {
-		t.Errorf("section grew to %d entries", len(w.xref))
+	xref = map[uint32]*xRefEntry{1: used()}
+	linkFreeEntries(xref, newBase())
+	if len(xref) != 1 {
+		t.Errorf("section grew to %d entries", len(xref))
 	}
 
 	// resurrecting the only list member empties the list
-	w = &Writer{base: &Reader{xref: map[uint32]*xRefEntry{
+	xref = map[uint32]*xRefEntry{1: used()}
+	linkFreeEntries(xref, map[uint32]*xRefEntry{
 		0: free(maxGeneration, 1), 1: free(1, 0),
-	}}, xref: map[uint32]*xRefEntry{1: used()}}
-	w.linkFreeEntries()
-	if e := w.xref[0]; e == nil || e.NextFree != 0 || e.Generation != maxGeneration {
+	})
+	if e := xref[0]; e == nil || e.NextFree != 0 || e.Generation != maxGeneration {
 		t.Errorf("entry 0 is %v", e)
 	}
 
 	// an original without entry 0 (reconstructed table): entry 0 is created
-	w = &Writer{base: &Reader{xref: map[uint32]*xRefEntry{1: used()}}, xref: map[uint32]*xRefEntry{1: free(1, 0)}}
-	w.linkFreeEntries()
-	if diff := cmp.Diff([]uint32{1}, freeListOf(t, w.xref)); diff != "" {
+	xref = map[uint32]*xRefEntry{1: free(1, 0)}
+	linkFreeEntries(xref, map[uint32]*xRefEntry{1: used()})
+	if diff := cmp.Diff([]uint32{1}, freeListOf(t, xref)); diff != "" {
 		t.Errorf("no entry 0: free list (-want +got):\n%s", diff)
 	}
 }

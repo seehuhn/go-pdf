@@ -728,52 +728,75 @@ func xRefRunsOf(xref map[uint32]*xRefEntry, extra ...uint32) []xRefRun {
 	return runs
 }
 
-// xRefRuns returns the object-number runs the cross-reference section must
-// cover: every number for a new file, only the entries written in this
-// session for an incremental update.
-func (w *Writer) xRefRuns(extra ...uint32) []xRefRun {
-	if w.base == nil {
-		return []xRefRun{{0, w.nextRef}}
+// sectionEntries links the free entries and returns the entries the
+// cross-reference section lists, together with the object-number runs it
+// covers.  A new file and an update of a file whose table was rebuilt by
+// scanning list every object number; any other update lists only the
+// entries written in this session, and the extra numbers.
+func (w *Writer) sectionEntries(extra ...uint32) (map[uint32]*xRefEntry, []xRefRun) {
+	switch {
+	case w.base == nil:
+		linkFreeEntries(w.xref, nil)
+		return w.xref, []xRefRun{{0, w.nextRef}}
+	case w.fullXRef:
+		// The section stands alone, so it restates the base entries.  Those
+		// are copied, since the base Reader goes on reading through its
+		// own, and their positions are made absolute, as the Writer's are.
+		// The old cross-reference streams are left out: listed as objects,
+		// they would be read as encrypted.
+		xref := make(map[uint32]*xRefEntry, len(w.base.xref)+len(w.xref))
+		for n, entry := range w.base.xref {
+			if w.base.scannedXRefStreams[n] {
+				continue
+			}
+			e := *entry
+			if e.InStream == 0 && e.Pos >= 0 {
+				e.Pos += w.headerOffset
+			}
+			xref[n] = &e
+		}
+		maps.Copy(xref, w.xref)
+		linkFreeEntries(xref, nil)
+		return xref, []xRefRun{{0, w.nextRef}}
+	default:
+		linkFreeEntries(w.xref, w.base.xref)
+		return w.xref, xRefRunsOf(w.xref, extra...)
 	}
-	return xRefRunsOf(w.xref, extra...)
 }
 
-// linkFreeEntries sets the next-free numbers of the free entries, so that
-// those with generation numbers below 65535 form the list headed by entry 0
-// (PDF 32000-2:2020, section 7.5.4).  Other free entries link to object 0
-// without being in the list.
+// linkFreeEntries sets the next-free numbers of the free entries in xref, so
+// that those with generation numbers below 65535 form the list headed by
+// entry 0 (PDF 32000-2:2020, section 7.5.4).  Other free entries link to
+// object 0 without being in the list.
 //
-// For a new file, the list holds all free entries.  For an incremental
-// update, the entries freed in this session are put in front of the list
-// of the original file, and entries of the original which the session
-// put back in use are taken out.  Only entries whose next-free number
-// changes are restated in the update's cross-reference section.
-func (w *Writer) linkFreeEntries() {
+// If base is nil, xref is the whole table and the list holds all its free
+// entries.  Otherwise xref holds the entries of an incremental update and
+// base the table of the original: the entries freed in the update are put
+// in front of the list of the original, and entries of the original which
+// the update put back in use are taken out.  Only entries whose next-free
+// number changes are restated in xref.
+func linkFreeEntries(xref, base map[uint32]*xRefEntry) {
 	var list []uint32
-	for n, entry := range w.xref {
+	for n, entry := range xref {
 		if n != 0 && entry.IsFree() && entry.Generation < maxGeneration {
 			list = append(list, n)
 		}
 	}
 	slices.Sort(list)
 
-	var base map[uint32]*xRefEntry
-	if w.base != nil {
-		base = w.base.xref
-		// the original's list is valid after repairFreeList
-		if head := base[0]; head != nil {
-			for n := head.NextFree; n != 0; n = base[n].NextFree {
-				if _, replaced := w.xref[n]; !replaced {
-					list = append(list, n)
-				}
+	// the original's list is valid after repairFreeList
+	if head := base[0]; head != nil {
+		for n := head.NextFree; n != 0; n = base[n].NextFree {
+			if _, replaced := xref[n]; !replaced {
+				list = append(list, n)
 			}
 		}
 	}
 
 	setNext := func(n, next uint32) {
-		entry := w.xref[n]
+		entry := xref[n]
 		if entry == nil {
-			// n is 0 or a list member of the original, so this is an update
+			// n is 0 or a list member of the original
 			orig := base[n]
 			switch {
 			case orig == nil && next == 0:
@@ -786,7 +809,7 @@ func (w *Writer) linkFreeEntries() {
 				restated := *orig
 				entry = &restated
 			}
-			w.xref[n] = entry
+			xref[n] = entry
 		}
 		entry.NextFree = next
 	}
@@ -799,8 +822,7 @@ func (w *Writer) linkFreeEntries() {
 }
 
 func (w *Writer) writeXRefTable(xRefDict Dict) error {
-	w.linkFreeEntries()
-	runs := w.xRefRuns()
+	xref, runs := w.sectionEntries()
 	if len(runs) == 0 {
 		// an update which changed nothing still needs one subsection
 		runs = []xRefRun{{}}
@@ -816,7 +838,7 @@ func (w *Writer) writeXRefTable(xRefDict Dict) error {
 			return err
 		}
 		for i := run.start; i < run.start+run.count; i++ {
-			entry := w.xref[i]
+			entry := xref[i]
 			switch {
 			case entry != nil && entry.InStream != 0:
 				return errors.New("cannot use xref tables with object streams")
@@ -851,12 +873,11 @@ func (w *Writer) writeXRefStream(xRefDict Dict) error {
 	ref := w.Alloc()
 	// no more object allocations after this point
 
-	w.linkFreeEntries()
+	xref, runs := w.sectionEntries(ref.Number())
 
 	xRefDict["Type"] = Name("XRef")
 	xRefDict["Size"] = Integer(w.nextRef)
 
-	runs := w.xRefRuns(ref.Number())
 	// the stream lists itself; it starts at the current position because
 	// its data is assembled in memory before OpenStream is called
 	own := &xRefEntry{Pos: w.w.pos}
@@ -868,10 +889,11 @@ func (w *Writer) writeXRefStream(xRefDict Dict) error {
 		xRefDict["Index"] = index
 	}
 
-	// Object numbers without an entry, which occur only in new files, are
-	// free entries which are never reused, as in writeXRefTable.
+	// Object numbers without an entry, which occur only in sections listing
+	// every number, are free entries which are never reused, as in
+	// writeXRefTable.
 	fields := func(i uint32) (tp byte, f2, f3 uint64) {
-		entry := w.xref[i]
+		entry := xref[i]
 		switch {
 		case i == ref.Number():
 			return 1, uint64(own.Pos - w.headerOffset), 0

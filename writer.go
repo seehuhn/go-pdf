@@ -118,6 +118,11 @@ type Writer struct {
 	// only the entries written in this session.
 	base *Reader
 
+	// fullXRef is set for an update of a file whose cross-reference table
+	// the base Reader rebuilt by scanning.  The update's section then lists
+	// every object of the file and has no /Prev.
+	fullXRef bool
+
 	// headerOffset is the byte position of '%' in '%PDF-'.  Positions in
 	// xref are absolute; offsets written to the file subtract this value.
 	headerOffset int64

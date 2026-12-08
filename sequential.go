@@ -132,6 +132,23 @@ func (fi *FileInfo) MakeReader(opt *ReaderOptions) (*Reader, error) {
 	r.xref = fi.makeXRef(opt.ExternalFiles)
 	r.objstms = newObjstmCache()
 
+	// Record the cross-reference streams the rebuilt table points to.
+	// These are not encrypted (section 7.5.8.1).
+	r.scannedXRefStreams = make(map[uint32]bool)
+	for _, sect := range fi.Sections {
+		for _, obj := range sect.Objects {
+			if obj.Broken || obj.Type != "Stream" || obj.Subtype != "XRef" {
+				continue
+			}
+			entry := r.xref[obj.Number()]
+			if entry == nil || entry.InStream != 0 || entry.Pos != obj.ObjStart-fi.PDFStart {
+				continue
+			}
+			r.unencrypted[obj.Reference] = true
+			r.scannedXRefStreams[obj.Number()] = true
+		}
+	}
+
 	raw, err := fi.getTrailer()
 	if err != nil {
 		return nil, err

@@ -931,17 +931,6 @@ func TestNewReaderRebuildEncrypted(t *testing.T) {
 	}
 }
 
-// TestUpdateRebuiltXRef checks that an incremental update of a file with a
-// damaged cross-reference table is refused, since its /Prev entry would
-// have to name the damaged section.
-func TestUpdateRebuiltXRef(t *testing.T) {
-	data := withStartXRef(t, writeBaseFile(t, nil, ""), "-1")
-	_, err := NewUpdaterTo(bytes.NewReader(data), int64(len(data)), io.Discard, nil)
-	if err == nil {
-		t.Error("update of a damaged file succeeded")
-	}
-}
-
 func TestReaderFileSize(t *testing.T) {
 	buf := &bytes.Buffer{}
 	w, err := NewWriter(buf, V1_7, nil)

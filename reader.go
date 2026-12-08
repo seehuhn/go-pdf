@@ -64,6 +64,13 @@ type Reader struct {
 	enc         *encryptInfo       // read-only after construction
 	unencrypted map[Reference]bool // read-only after construction
 
+	// scannedXRefStreams holds, for a reader which rebuilt the
+	// cross-reference table by scanning, the object numbers whose entry in
+	// the rebuilt table is a cross-reference stream.  An update of the file
+	// leaves them out of its section, since they no longer serve as
+	// cross-reference streams there.
+	scannedXRefStreams map[uint32]bool
+
 	// exemptMetadata is the reference of the catalog metadata stream, if
 	// /EncryptMetadata false places it outside document encryption.
 	exemptMetadata Reference
@@ -101,8 +108,8 @@ func Open(fname string, opt *ReaderOptions) (*Reader, error) {
 // Malformed parts of the file are repaired or ignored where possible.
 // If the file cannot be opened through its cross-reference information,
 // the reader rebuilds the cross-reference table by scanning the file for
-// objects.  A reader
-// obtained this way cannot be used as the base of an incremental update.
+// objects.  An incremental update of such a file writes the rebuilt table
+// out, see [NewUpdater].
 func NewReader(data io.ReaderAt, size int64, opt *ReaderOptions) (*Reader, error) {
 	if opt == nil {
 		opt = &ReaderOptions{}

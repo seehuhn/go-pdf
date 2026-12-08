@@ -1424,6 +1424,11 @@ func FuzzUpdate(f *testing.F) {
 		f.Add(bytes.Clone(chainFile.Data))
 	}
 
+	// a damaged cross-reference table, which the update repairs
+	damaged, _ := newBaseFile(f, pdf.V1_7, nil)
+	i := bytes.LastIndex(damaged.Data, []byte("startxref"))
+	f.Add(slices.Concat(damaged.Data[:i], []byte("startxref\n-1\n%%EOF\n")))
+
 	f.Fuzz(func(t *testing.T, in []byte) {
 		r1, err := pdf.NewReader(bytes.NewReader(in), int64(len(in)), nil)
 		if err != nil {
@@ -1463,9 +1468,17 @@ func FuzzUpdate(f *testing.F) {
 		if obj, err := r2.Get(ref, true); err != nil || obj != pdf.Name("x") {
 			t.Errorf("added object reads as %v, %v", obj, err)
 		}
+		// the repair of a damaged file may raise the version to 1.5
+		wantCat := *cat1
+		if v := r2.GetMeta().Version; v > r1.GetMeta().Version {
+			if v != pdf.V1_5 {
+				t.Errorf("version raised to %s, want %s", v, pdf.V1_5)
+			}
+			wantCat.Version = pdf.V1_5
+		}
 		ignore := cmpopts.IgnoreFields(pdf.Catalog{}, "Metadata")
 		equateLang := cmpopts.EquateComparable(language.Tag{})
-		if diff := cmp.Diff(cat1, r2.GetMeta().Catalog, ignore, equateLang); diff != "" {
+		if diff := cmp.Diff(&wantCat, r2.GetMeta().Catalog, ignore, equateLang); diff != "" {
 			t.Errorf("catalog changed (-before +after):\n%s", diff)
 		}
 		if diff := cmp.Diff(info1, r2.GetMeta().Info); diff != "" {

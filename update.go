@@ -38,7 +38,8 @@ type UpdateOptions struct {
 	MinimumVersion Version
 
 	// HumanReadable requests pretty printing and disables object streams
-	// and cross-reference streams.
+	// and cross-reference streams, except for the cross-reference stream
+	// which the repair of a damaged original may need (see [NewUpdater]).
 	HumanReadable bool
 
 	// ExternalFiles loads files which the PDF file refers to but does not
@@ -66,7 +67,8 @@ type ReadWriteFile interface {
 //
 // The update uses the encryption of the original, which cannot be
 // changed.  Object numbers of freed objects are never reused.  A file
-// whose cross-reference table is damaged cannot be updated.
+// whose cross-reference table is damaged is repaired, as described for
+// [NewUpdater].
 func Update(name string, opt *UpdateOptions) (*Writer, error) {
 	fd, err := os.OpenFile(name, os.O_RDWR, 0)
 	if err != nil {
@@ -89,6 +91,16 @@ func Update(name string, opt *UpdateOptions) (*Writer, error) {
 // NewUpdater prepares an incremental update of the PDF file in f, whose
 // current length is size.  New data is appended to f in place.
 // [Writer.Close] writes the update but does not close f.
+//
+// If the cross-reference table of the original is damaged, so that
+// [NewReader] rebuilds it by scanning the file, the update ends in a
+// cross-reference section of its own without /Prev.  This section lists
+// every object of the rebuilt table and of the update, apart from the old
+// cross-reference streams.  The original bytes are left unchanged.  Where
+// the rebuilt table holds objects in object streams, this section is a
+// cross-reference stream, whatever [UpdateOptions.HumanReadable] says, and
+// the document is raised to at least PDF 1.5 as for
+// [UpdateOptions.MinimumVersion].
 func NewUpdater(f ReadWriteFile, size int64, opt *UpdateOptions) (*Writer, error) {
 	if _, err := f.Seek(size, io.SeekStart); err != nil {
 		return nil, err
@@ -99,7 +111,8 @@ func NewUpdater(f ReadWriteFile, size int64, opt *UpdateOptions) (*Writer, error
 // NewUpdaterTo copies the PDF file in src, of length size, to dst and
 // prepares an incremental update which is appended to dst.  Objects
 // written by the update can be read back through [Writer.Get] only if
-// dst also implements [io.ReaderAt].
+// dst also implements [io.ReaderAt].  A damaged original is repaired as
+// described for [NewUpdater].
 func NewUpdaterTo(src io.ReaderAt, size int64, dst io.Writer, opt *UpdateOptions) (*Writer, error) {
 	_, err := io.Copy(dst, io.NewSectionReader(src, 0, size))
 	if err != nil {
@@ -120,16 +133,30 @@ func newUpdater(src io.ReaderAt, size int64, dst io.Writer, opt *UpdateOptions) 
 	if err != nil {
 		return nil, err
 	}
-	if base.startXRef == 0 {
-		// The update's /Prev would have to name the damaged section.
-		return nil, &MalformedFileError{Err: errors.New("cannot update a file with a damaged cross-reference table")}
+	// A reader which rebuilt a damaged cross-reference table by scanning
+	// has no section an update's /Prev could name.  The update then lists
+	// every object in a section of its own.  Only a cross-reference stream
+	// can list objects in object streams, and it needs PDF 1.5.
+	rebuilt := base.startXRef == 0
+	needsStream := false
+	if rebuilt {
+		for _, entry := range base.xref {
+			if entry.InStream != 0 {
+				needsStream = true
+				break
+			}
+		}
+	}
+	minVersion := opt.MinimumVersion
+	if needsStream {
+		minVersion = max(minVersion, V1_5)
 	}
 
-	v := max(base.meta.Version, opt.MinimumVersion)
+	v := max(base.meta.Version, minVersion)
 
 	// raising the version needs the catalog /Version entry, which exists
 	// only from PDF 1.4 on
-	if opt.MinimumVersion > base.meta.Version && opt.MinimumVersion < V1_4 {
+	if minVersion > base.meta.Version && minVersion < V1_4 {
 		return nil, &VersionError{Operation: "Catalog Version entry", Earliest: V1_4}
 	}
 
@@ -169,14 +196,17 @@ func newUpdater(src io.ReaderAt, size int64, dst io.Writer, opt *UpdateOptions) 
 	if !base.enc.objStmSafe() {
 		outOpt &= ^optObjStm
 	}
+	if needsStream {
+		outOpt |= optXRefStream
+	}
 
 	meta := base.meta
 	meta.Version = v
 	meta.Trailer = base.meta.Trailer.Clone()
-	if opt.MinimumVersion > base.meta.Version {
+	if minVersion > base.meta.Version {
 		// decoded values are immutable; raise the version on a copy
 		cat := *base.meta.Catalog
-		cat.Version = opt.MinimumVersion
+		cat.Version = minVersion
 		meta.Catalog = &cat
 	}
 
@@ -198,6 +228,7 @@ func newUpdater(src io.ReaderAt, size int64, dst io.Writer, opt *UpdateOptions) 
 		inlineExternal: opt.InlineExternal,
 		unencrypted:    map[Reference]bool{},
 		base:           base,
+		fullXRef:       rebuilt,
 		headerOffset:   base.headerOffset,
 	}
 	w.rm = NewResourceManager(w)
@@ -421,6 +452,8 @@ func (w *Writer) closeUpdate() (Dict, error) {
 		delete(trailer, "ID")
 	}
 
-	trailer["Prev"] = Integer(w.base.startXRef)
+	if !w.fullXRef {
+		trailer["Prev"] = Integer(w.base.startXRef)
+	}
 	return trailer, nil
 }
