@@ -54,18 +54,10 @@ func extractRectilinearMeasure(c pdf.Cursor, dict pdf.Dict, isDirect bool) (*Rec
 		rm.XAxis = []*NumberFormat{{Unit: pdf.Text("pt"), ConversionFactor: 1, Precision: 100, DecimalSeparator: pdf.Text(".")}}
 	}
 
-	// Extract Y axis - if missing, leave as nil
-	if dict["Y"] != nil {
-		yArray, err := c.Array(dict["Y"])
-		if err != nil {
-			return nil, err
-		}
-		rm.YAxis, err = extractNumberFormatArray(c, yArray)
-		if err != nil {
-			return nil, err
-		}
+	rm.YAxis, err = extractOptionalNumberFormatArray(c, dict["Y"])
+	if err != nil {
+		return nil, err
 	}
-	// Note: YAxis remains nil if not present in PDF
 
 	// Extract ScaleRatio - if missing or empty, autogenerate from X/Y arrays
 	scaleRatio, _ := pdf.Optional(c.TextString(dict["R"]))
@@ -119,29 +111,13 @@ func extractRectilinearMeasure(c pdf.Cursor, dict pdf.Dict, isDirect bool) (*Rec
 		rm.Area = []*NumberFormat{{Unit: pdf.Text("pt²"), ConversionFactor: 1, Precision: 100, DecimalSeparator: pdf.Text(".")}}
 	}
 
-	// Extract optional fields
-	if dict["T"] != nil {
-		tArray, err := pdf.Optional(c.Array(dict["T"]))
-		if err != nil {
-			return nil, err
-		} else if tArray != nil {
-			rm.Angle, err = extractNumberFormatArray(c, tArray)
-			if err != nil {
-				return nil, err
-			}
-		}
+	rm.Angle, err = extractOptionalNumberFormatArray(c, dict["T"])
+	if err != nil {
+		return nil, err
 	}
-
-	if dict["S"] != nil {
-		sArray, err := pdf.Optional(c.Array(dict["S"]))
-		if err != nil {
-			return nil, err
-		} else if sArray != nil {
-			rm.Slope, err = extractNumberFormatArray(c, sArray)
-			if err != nil {
-				return nil, err
-			}
-		}
+	rm.Slope, err = extractOptionalNumberFormatArray(c, dict["S"])
+	if err != nil {
+		return nil, err
 	}
 
 	// Extract Origin - default is [0,0]
@@ -162,8 +138,8 @@ func extractRectilinearMeasure(c pdf.Cursor, dict pdf.Dict, isDirect bool) (*Rec
 		}
 	}
 
-	// Extract CYX if present (and Y was present)
-	if dict["Y"] != nil && dict["CYX"] != nil {
+	// CYX is meaningful only together with Y
+	if rm.YAxis != nil && dict["CYX"] != nil {
 		cyx, err := pdf.Optional(c.Number(dict["CYX"]))
 		if err != nil {
 			return nil, err
@@ -177,6 +153,16 @@ func extractRectilinearMeasure(c pdf.Cursor, dict pdf.Dict, isDirect bool) (*Rec
 }
 
 // extractNumberFormatArray extracts an array of NumberFormat objects.
+// extractOptionalNumberFormatArray reads an optional array of number formats.
+// An empty or malformed array reads as absent.
+func extractOptionalNumberFormatArray(c pdf.Cursor, obj pdf.Object) ([]*NumberFormat, error) {
+	arr, err := pdf.Optional(c.Array(obj))
+	if err != nil || len(arr) == 0 {
+		return nil, err
+	}
+	return pdf.Optional(extractNumberFormatArray(c, arr))
+}
+
 func extractNumberFormatArray(c pdf.Cursor, arr pdf.Array) ([]*NumberFormat, error) {
 	formats := make([]*NumberFormat, len(arr))
 	for i, obj := range arr {

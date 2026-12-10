@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("%PDF-2.0\n3 0 obj <</Pages 1 00R0>>\ntrailer <</Quir:E <</CYX 1/Y []>>/Root 3 0R>>0")
