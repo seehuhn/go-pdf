@@ -473,8 +473,8 @@ func TestObjStmExternalData(t *testing.T) {
 
 // TestObjStmExternalSelfReference checks an object stream whose /F entry
 // refers to an object inside the same object stream.  The entry cannot be
-// read without the stream, so the stream is malformed: its objects are
-// missing, and reading them does not recurse.
+// read without the stream, so it counts as null: the objects are read from
+// the data in the PDF file, and reading them does not recurse.
 func TestObjStmExternalSelfReference(t *testing.T) {
 	b6 := "(objstm.bin)"
 	b7 := "<< /K (seven) >>"
@@ -484,14 +484,23 @@ func TestObjStmExternalSelfReference(t *testing.T) {
 	fsys := fstest.MapFS{"objstm.bin": {Data: []byte("not the stream data")}}
 	opt := &ReaderOptions{ExternalFiles: FSExternalFiles(fsys)}
 	objStmReaders(t, path, opt, func(t *testing.T, r *Reader) {
-		for _, num := range []uint32{6, 7} {
-			obj, err := r.Get(NewReference(num, 0), true)
-			if IsReadError(err) {
-				t.Fatalf("object %d: %v", num, err)
-			}
-			if obj != nil {
-				t.Errorf("object %d: got %v, want nil", num, obj)
-			}
+		obj, err := r.Get(NewReference(6, 0), true)
+		if err != nil {
+			t.Fatalf("object 6: %v", err)
+		}
+		if s, _ := obj.(String); string(s) != "objstm.bin" {
+			t.Errorf("object 6: got %v, want (objstm.bin)", obj)
+		}
+		obj, err = r.Get(NewReference(7, 0), true)
+		if err != nil {
+			t.Fatalf("object 7: %v", err)
+		}
+		dict, ok := obj.(Dict)
+		if !ok {
+			t.Fatalf("object 7: got %T, want Dict", obj)
+		}
+		if got, _ := dict["K"].(String); string(got) != "seven" {
+			t.Errorf("object 7: got %q, want %q", got, "seven")
 		}
 	})
 }

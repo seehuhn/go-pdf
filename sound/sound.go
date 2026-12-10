@@ -35,7 +35,8 @@ import (
 // only and are not enforced.
 type Sound struct {
 	// SampleRate is the sampling rate, in samples per second per channel.
-	// Must be greater than zero.
+	// Must be greater than zero.  For a sound file, see [Sound.IsFile], the
+	// value zero is allowed too, and means that no sampling rate is given.
 	SampleRate float64
 
 	// Channels is the number of sound channels.  Must be set to a
@@ -256,9 +257,11 @@ func (s *streamSource) WriteStream(e *pdf.EmbedHelper, ref pdf.Reference, dict p
 // is accepted for signature uniformity but ignored, because sound objects
 // are always indirect stream objects.
 //
-// Extract aborts with an error if the sound has an invalid SampleRate.
-// Invalid values of the optional entries, such as zero or absurdly large
-// Channels or BitsPerSample, are read as though the entry were absent.
+// Extract aborts with an error if a sound with sample data has a missing or
+// invalid /R entry.  For a sound file (see [Sound.IsFile]), such an entry
+// gives a SampleRate of zero.  Invalid values of the optional entries, such
+// as zero or absurdly large Channels or BitsPerSample, are read as though
+// the entry were absent.
 // Unknown Encoding values are substituted with the default EncodingRaw.
 // For [EncodingMuLaw] and [EncodingALaw], a BitsPerSample other than 8 is
 // dropped.  The result always passes [Sound.Validate].
@@ -279,15 +282,27 @@ func Extract(c pdf.Cursor, obj pdf.Object, _ bool) (*Sound, error) {
 		Encoding:      EncodingRaw,
 	}
 
-	// SampleRate (R) — required, and there is no value to repair it to.
+	// ExternalFile (F) — optional.  When present, the stream data is a
+	// self-describing sound file stored outside the stream.  A reference to
+	// a malformed or undefined object counts as null.
+	fileEntry, err := pdf.Optional(c.Resolve(stream.Dict["F"]))
+	if err != nil {
+		return nil, err
+	}
+	isFile := fileEntry != nil
+
+	// SampleRate (R) — required for sample data, where there is no value to
+	// repair it to.  A sound file describes itself, so an invalid /R is
+	// dropped there.
 	r, err := pdf.Optional(c.Number(stream.Dict["R"]))
 	if err != nil {
 		return nil, err
 	}
-	if !(r > 0 && r <= maxSampleRate) {
+	if r > 0 && r <= maxSampleRate {
+		res.SampleRate = r
+	} else if !isFile {
 		return nil, pdf.Errorf("invalid sound sample rate %g", r)
 	}
-	res.SampleRate = r
 
 	// Channels (C) — optional in PDF, default 1.  A value which is not a
 	// number, or is outside the supported range, is dropped.
@@ -337,15 +352,10 @@ func Extract(c pdf.Cursor, obj pdf.Object, _ bool) (*Sound, error) {
 		res.CompressionParams = opaque.Extract(c.Extractor(), cp)
 	}
 
-	// ExternalFile (F) — optional.  When present, the stream data is a sound
-	// file stored outside the stream, and the stream body is ignored.  An /F
-	// entry which cannot be read leaves the data unavailable; the body is
+	// For a sound file the stream body is ignored.  An /F entry which is not
+	// a usable file specification leaves the data unavailable; the body is
 	// never used in its place.
-	fileEntry, err := c.Resolve(stream.Dict["F"])
-	if err != nil && !pdf.IsMalformed(err) {
-		return nil, err
-	}
-	if fileEntry != nil || err != nil {
+	if isFile {
 		src := &fileSource{x: c.Extractor(), stream: stream}
 		spec, err := c.DecodeOptional(stream.Dict["F"], file.ExtractSpecification)
 		if err != nil {
@@ -385,18 +395,20 @@ const (
 )
 
 // Validate reports whether s holds plausible metadata for a PDF sound
-// object.  It checks that SampleRate is positive, finite, and within
-// realistic bounds, that Channels lies in 1–16, that BitsPerSample
-// lies in 1–32, that Encoding is one of the named constants (or empty,
-// treated as Raw on write), and that Data is non-nil.  When Encoding
-// is [EncodingMuLaw] or [EncodingALaw], BitsPerSample must be 8: those
-// are 8-bit-by-definition G.711 codecs.
+// object.  It checks that SampleRate is positive, finite and within
+// realistic bounds (a sound file may also give zero), that Channels lies in
+// 1–16, that BitsPerSample lies in 1–32, that Encoding is one of the named
+// constants (or empty, treated as Raw on write), and that Data is non-nil.
+// When Encoding is [EncodingMuLaw] or [EncodingALaw], BitsPerSample must be
+// 8: those are 8-bit-by-definition G.711 codecs.
 func (s *Sound) Validate() error {
-	if s.SampleRate <= 0 || math.IsNaN(s.SampleRate) || math.IsInf(s.SampleRate, 0) {
-		return errors.New("sound: SampleRate must be positive and finite")
-	}
-	if s.SampleRate > maxSampleRate {
-		return fmt.Errorf("sound: implausible SampleRate %g", s.SampleRate)
+	if !(s.SampleRate == 0 && s.IsFile()) {
+		if s.SampleRate <= 0 || math.IsNaN(s.SampleRate) || math.IsInf(s.SampleRate, 0) {
+			return errors.New("sound: SampleRate must be positive and finite")
+		}
+		if s.SampleRate > maxSampleRate {
+			return fmt.Errorf("sound: implausible SampleRate %g", s.SampleRate)
+		}
 	}
 	if s.Channels <= 0 || s.Channels > maxChannels {
 		return fmt.Errorf("sound: invalid Channels %d", s.Channels)
@@ -430,8 +442,9 @@ func (s *Sound) Embed(e *pdf.EmbedHelper) (pdf.Native, error) {
 		return nil, err
 	}
 
-	dict := pdf.Dict{
-		"R": pdf.Number(s.SampleRate),
+	dict := pdf.Dict{}
+	if s.SampleRate != 0 {
+		dict["R"] = pdf.Number(s.SampleRate)
 	}
 	if e.Out().GetOptions().HasAny(pdf.OptDictTypes) {
 		dict["Type"] = pdf.Name("Sound")

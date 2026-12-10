@@ -74,7 +74,7 @@ func fileSourceInfo(t *testing.T, src Source) (*file.Specification, []pdf.Filter
 }
 
 func hexEncode(b []byte) []byte {
-	return []byte(fmt.Sprintf("%x>", b))
+	return fmt.Appendf(nil, "%x>", b)
 }
 
 func externalSoundDict(w *pdf.Writer) pdf.Dict {

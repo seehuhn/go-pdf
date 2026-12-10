@@ -199,22 +199,22 @@ func (e *fsExternalFiles) OpenExternal(ref *ExternalRef) (fs.File, error) {
 
 // streamFileSpec reads the /F entry of a stream dictionary.  If present is
 // false, the stream has no /F entry, or a null one, and the data of the
-// stream is stored in the PDF file.  Otherwise spec is the resolved entry, or
-// nil if the entry could not be read.  Only errors which are not
-// malformed-file errors are returned.
+// stream is stored in the PDF file.  Otherwise spec is the resolved entry.
+// A reference to a malformed or undefined object counts as null, as it does
+// for [Copier].  Only errors which are not malformed-file errors are
+// returned.
 //
-// An /F entry which is present but unusable is not dropped.  Whenever /F is
-// present, the bytes in the PDF file must be ignored, and these bytes are
-// normally empty, so that dropping the entry would substitute data which
-// the file never gave.  The stream data is unavailable instead.
+// An /F entry whose resolved value is present but unusable is not dropped.
+// Whenever /F is present, the bytes in the PDF file must be ignored, and
+// these bytes are normally empty, so that dropping the entry would
+// substitute data which the file never gave.  The stream data is
+// unavailable instead.
 //
 // The argument canObjStm is passed on to every reference resolved, see
 // [decodeStream].
 func streamFileSpec(r Getter, path *CycleCheck, dict Dict, canObjStm bool) (spec Native, present bool, err error) {
 	spec, _, err = resolvePath(r, path, dict["F"], canObjStm)
-	if IsMalformed(err) {
-		return nil, true, nil
-	} else if err != nil {
+	if err != nil && !IsMalformed(err) {
 		return nil, false, err
 	}
 	return spec, spec != nil, nil

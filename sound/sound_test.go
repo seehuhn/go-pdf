@@ -230,6 +230,21 @@ var roundTripCases = []roundTripCase{
 		},
 	},
 	{
+		name:    "external file without sample rate",
+		version: pdf.V1_7,
+		sample:  nil,
+		sound: &Sound{
+			Channels:      1,
+			BitsPerSample: 8,
+			Data: &ExternalFileSource{
+				File: &file.Specification{
+					FileName:       "samples.au",
+					AFRelationship: file.RelationshipUnspecified,
+				},
+			},
+		},
+	},
+	{
 		name:    "compressed external file",
 		version: pdf.V1_7,
 		sample:  nil,
@@ -752,6 +767,69 @@ func TestExtractInvalidSampleRate(t *testing.T) {
 		_, err := extractFromDict(t, dict)
 		if !pdf.IsMalformed(err) {
 			t.Errorf("/R %s: got %v, want malformed error", name, err)
+		}
+	}
+}
+
+// TestExtractFileSoundSampleRate verifies that a sound file can be read
+// with a missing or unusable /R, that a read-write-read cycle is stable,
+// and that a valid /R is kept.
+func TestExtractFileSoundSampleRate(t *testing.T) {
+	builds := map[string]func(w *pdf.Writer) pdf.Dict{
+		"external": externalSoundDict,
+		"embedded": embeddedSoundDict,
+	}
+	values := map[string]pdf.Object{
+		"missing":  nil,
+		"dangling": pdf.NewReference(99, 0),
+		"name":     pdf.Name("x"),
+		"zero":     pdf.Integer(0),
+		"negative": pdf.Number(-8000),
+		"huge":     pdf.Integer(1 << 30),
+		"valid":    pdf.Integer(11025),
+	}
+	for buildName, build := range builds {
+		for valueName, value := range values {
+			t.Run(buildName+" "+valueName, func(t *testing.T) {
+				w, mem := memfile.NewPDFWriter(t, pdf.V1_7, nil)
+				dict := build(w)
+				if value != nil {
+					dict["R"] = value
+				}
+				ref := w.Alloc()
+				if err := w.Put(ref, pdf.NewStream(dict, nil)); err != nil {
+					t.Fatal(err)
+				}
+				w.GetMeta().Trailer["Quir:E"] = ref
+				if err := w.Close(); err != nil {
+					t.Fatal(err)
+				}
+				first := readFileSound(t, mem.Data, nil)
+				if !first.IsFile() {
+					t.Fatalf("got %T, want a sound file", first.Data)
+				}
+				if valueName == "valid" && first.SampleRate != 11025 {
+					t.Errorf("got SampleRate %g, want 11025", first.SampleRate)
+				}
+
+				w2, mem2 := memfile.NewPDFWriter(t, pdf.V1_7, nil)
+				rm := pdf.NewResourceManager(w2)
+				obj, err := rm.Embed(first)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := rm.Close(); err != nil {
+					t.Fatal(err)
+				}
+				w2.GetMeta().Trailer["Quir:E"] = obj
+				if err := w2.Close(); err != nil {
+					t.Fatal(err)
+				}
+				second := readFileSound(t, mem2.Data, nil)
+				if diff := cmp.Diff(first, second, cmpopts.IgnoreFields(Sound{}, "Data")); diff != "" {
+					t.Errorf("round trip failed (-want +got):\n%s", diff)
+				}
+			})
 		}
 	}
 }

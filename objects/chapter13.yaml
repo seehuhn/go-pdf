@@ -2638,12 +2638,12 @@ types:
   - goName: SampleRate
     pdfKey: R
     pdfType: number
-    required: true
+    required: fn:IsRequired(fn:Not(fn:IsPresent(F)))
     introduced: '1.2'
     deprecated: '2.0'
     possibleValues:
     - fn:Eval(@R>0)
-    notes: sampling per second
+    notes: sampling per second; a sound file (F) describes itself (13.3), so R may be omitted there, with SampleRate 0 in Go
   - goName: Channels
     goType: int
     pdfKey: C

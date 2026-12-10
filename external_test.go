@@ -261,25 +261,60 @@ func TestExternalStreamBadFilterNoRequest(t *testing.T) {
 	}
 }
 
-// TestExternalStreamNullF checks that a null /F entry counts as absent.
+// TestExternalStreamNullF checks that an /F entry which is a reference to an
+// undefined or malformed object reads as null, so that the in-file data is
+// the stream data, and that this is kept when the stream is copied.
 func TestExternalStreamNullF(t *testing.T) {
-	var ref pdf.Reference
-	data := buildExternalFile(t, nil, func(w *pdf.Writer) {
-		ref = w.Alloc()
-		// the reference leads to no object, which reads as null
-		dict := pdf.Dict{"F": w.Alloc()}
-		if err := w.Put(ref, pdf.NewStream(dict, []byte("in-file data"))); err != nil {
-			t.Fatal(err)
-		}
-	})
-	r := openExternalReader(t, data, nil)
-
-	got, err := decodeRef(t, r, ref)
-	if err != nil {
-		t.Fatal(err)
+	tests := map[string]func(w *pdf.Writer) pdf.Object{
+		// the reference leads to no object
+		"undefined object": func(w *pdf.Writer) pdf.Object {
+			return w.Alloc()
+		},
+		// the reference leads to a reference to itself
+		"reference cycle": func(w *pdf.Writer) pdf.Object {
+			loop := w.Alloc()
+			if err := w.Put(loop, loop); err != nil {
+				t.Fatal(err)
+			}
+			return loop
+		},
 	}
-	if string(got) != "in-file data" {
-		t.Errorf("got %q, want in-file data", got)
+	for name, makeF := range tests {
+		t.Run(name, func(t *testing.T) {
+			var ref pdf.Reference
+			data := buildExternalFile(t, nil, func(w *pdf.Writer) {
+				ref = w.Alloc()
+				dict := pdf.Dict{"F": makeF(w)}
+				if err := w.Put(ref, pdf.NewStream(dict, []byte("in-file data"))); err != nil {
+					t.Fatal(err)
+				}
+			})
+			r := openExternalReader(t, data, nil)
+
+			got, err := decodeRef(t, r, ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != "in-file data" {
+				t.Errorf("got %q, want in-file data", got)
+			}
+
+			w, mem := memfile.NewPDFWriter(t, pdf.V1_7, nil)
+			newRef, err := pdf.NewCopier(w, r).CopyReference(ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			got2, err := decodeRef(t, openExternalReader(t, mem.Data, nil), newRef)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, got2) {
+				t.Errorf("copy: got %q, want %q", got2, got)
+			}
+		})
 	}
 }
 
