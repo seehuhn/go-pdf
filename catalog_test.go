@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"golang.org/x/text/language"
 )
 
@@ -65,7 +66,7 @@ func TestDecodeCatalogWrongType(t *testing.T) {
 }
 
 // TestCatalogEncodeUnsupportedVersion verifies that a Version the library
-// cannot write itself is written through unchanged.
+// has no rules for is written through unchanged.
 func TestCatalogEncodeUnsupportedVersion(t *testing.T) {
 	w, err := NewWriter(&bytes.Buffer{}, V1_7, nil)
 	if err != nil {
@@ -143,6 +144,80 @@ func TestCatalogMinVersionEncode(t *testing.T) {
 		}
 		if _, err := c.Encode(NewResourceManager(w)); err == nil {
 			t.Errorf("encode at %v succeeded", v-1)
+		}
+	}
+}
+
+// TestCatalogCustomRoundTrip checks that second- and third-class entries
+// survive a decode-encode-decode cycle and that other unknown entries are
+// dropped.
+func TestCatalogCustomRoundTrip(t *testing.T) {
+	ref := NewReference(7, 0)
+	dict := Dict{
+		"Type":      Name("Catalog"),
+		"Pages":     NewReference(1, 0),
+		"ABCD_Data": ref,
+		"XXPrivate": Dict{"A": Integer(1)},
+		"Bogus":     Integer(3),
+		"XXNull":    nil,
+	}
+	cat, err := DecodeCatalog(NewCursor(mockGetter), dict, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Dict{
+		"ABCD_Data": ref,
+		"XXPrivate": Dict{"A": Integer(1)},
+	}
+	if diff := cmp.Diff(want, cat.Custom); diff != "" {
+		t.Errorf("Custom after first read (-want +got):\n%s", diff)
+	}
+
+	w, err := NewWriter(&bytes.Buffer{}, V1_7, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat.Pages = w.Alloc()
+	obj, err := cat.Encode(NewResourceManager(w))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := obj.(Dict)["Bogus"]; ok {
+		t.Error("unmodelled entry written")
+	}
+	cat2, err := DecodeCatalog(NewCursor(mockGetter), obj, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(want, cat2.Custom); diff != "" {
+		t.Errorf("Custom after second read (-want +got):\n%s", diff)
+	}
+}
+
+func TestCatalogNoCustom(t *testing.T) {
+	dict := Dict{
+		"Type":  Name("Catalog"),
+		"Pages": NewReference(1, 0),
+		"Bogus": Integer(3),
+	}
+	cat, err := DecodeCatalog(NewCursor(mockGetter), dict, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cat.Custom != nil {
+		t.Errorf("Custom = %v, want nil", cat.Custom)
+	}
+}
+
+func TestCatalogEncodeCustomInvalidKey(t *testing.T) {
+	for _, key := range []Name{"Pages", "Type", "Bogus", "X", "xxlower", "Abcde_f", "Abcde:f"} {
+		w, err := NewWriter(&bytes.Buffer{}, V1_7, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := &Catalog{Pages: w.Alloc(), Custom: Dict{key: Integer(1)}}
+		if _, err := c.Encode(NewResourceManager(w)); err == nil {
+			t.Errorf("key %q accepted", key)
 		}
 	}
 }

@@ -535,7 +535,7 @@ func FuzzVisibilityExpression(f *testing.F) {
 
 		// reading accepts versions the writer cannot reproduce
 		version := pdf.GetVersion(r)
-		if !version.IsSupported() {
+		if !version.IsWritable() {
 			t.Skip("version cannot be written")
 		}
 

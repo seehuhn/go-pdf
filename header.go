@@ -25,7 +25,7 @@ const headerMarker = "%PDF-"
 //
 // A well-formed version number has the form "d.d", where the first digit
 // is 1 to 9, and is not followed by a further digit or dot.  Versions
-// newer than the ones this library writes are returned as given.
+// newer than the ones this library knows are returned as given.
 func ReadHeader(data io.ReaderAt, size int64) (offset int64, version Version, err error) {
 	const chunkSize = 64 * 1024
 	marker := []byte(headerMarker)

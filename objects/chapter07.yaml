@@ -512,6 +512,19 @@ types:
     purpose: 'DPartRoot (optional, PDF 2.0) describes the document parts hierarchy for
 
       this PDF document.'
+  - goName: Custom
+    pdfKey:
+    pdfType:
+    required: false
+    goType: Dict
+    notes: private keys stored directly in the catalog; not a PDF entry
+    purpose: 'Custom contains the entries whose keys are second-class or third-class
+
+      names, which are reserved for private extensions.  The values are
+
+      stored as they appear in the file; references are not followed.
+
+      The field is nil if the catalog has no such entry.'
   goPackage: pdf
   goRepr: struct
   readFunc: pdf.DecodeCatalog

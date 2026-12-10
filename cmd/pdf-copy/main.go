@@ -6,7 +6,6 @@ package main
 import (
 	"flag"
 	"fmt"
-	"maps"
 	"os"
 
 	"seehuhn.de/go/pdf"
@@ -71,13 +70,11 @@ func copyPDF(inFile, outFile string) (retErr error) {
 	}
 	defer r.Close()
 
-	// the source's catalog metadata is known at this point and goes into
-	// WriterOptions.DocumentMetadata so the writer can commit it during
-	// NewWriter, before the rest of the document is copied
-	opt := &pdf.WriterOptions{
-		DocumentMetadata: r.GetMeta().Catalog.Metadata,
+	if err := checkDistinct(inFile, outFile); err != nil {
+		return err
 	}
-	w, err := pdf.Create(outFile, pdf.GetVersion(r), opt)
+
+	fd, err := os.Create(outFile)
 	if err != nil {
 		return err
 	}
@@ -87,37 +84,29 @@ func copyPDF(inFile, outFile string) (retErr error) {
 		}
 	}()
 
-	trans := pdf.NewCopier(w, r)
-
-	c := pdf.NewCursor(r)
-	// copy the source catalog dict directly, then decode into a new
-	// Catalog struct in writer space.  Going via the source dict
-	// preserves entries that DecodeCatalog/Encode don't model.
-	srcDict, err := c.Dict(r.GetMeta().Trailer["Root"])
+	err = pdf.Copy(fd, r, nil)
+	closeErr := fd.Close()
 	if err != nil {
 		return err
 	}
-	// Drop the catalog's Metadata reference before copying: the source
-	// stream has already been committed to the writer via
-	// WriterOptions.DocumentMetadata, and Catalog.Encode re-emits the
-	// entry from newCatalog.Metadata below.  Without this, CopyDict would
-	// embed a second, orphan copy of the metadata stream into the file.
-	srcDict = maps.Clone(srcDict)
-	delete(srcDict, "Metadata")
-	newDict, err := trans.CopyDict(srcDict)
+	return closeErr
+}
+
+// checkDistinct returns an error if outFile exists and is the same file as
+// inFile, since creating the output would destroy the input.
+func checkDistinct(inFile, outFile string) error {
+	outInfo, err := os.Stat(outFile)
+	if os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	inInfo, err := os.Stat(inFile)
 	if err != nil {
 		return err
 	}
-	newCatalog, err := pdf.NewCursor(w).Decode(newDict, pdf.DecodeCatalog)
-	if err != nil {
-		return err
+	if os.SameFile(inInfo, outInfo) {
+		return fmt.Errorf("output file %q is the input file", outFile)
 	}
-	newCatalog.Metadata = w.GetMeta().Catalog.Metadata
-	w.GetMeta().Catalog = newCatalog
-
-	w.GetMeta().Info = r.GetMeta().Info
-
-	w.GetMeta().ID = r.GetMeta().ID
-
-	return w.Close()
+	return nil
 }

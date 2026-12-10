@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1856,7 +1857,7 @@ func TestUpdateVersionLoweredRejected(t *testing.T) {
 }
 
 // TestUpdateUnsupportedVersionKept verifies that a catalog Version the
-// library cannot write itself survives an update that rewrites the catalog.
+// library has no rules for survives an update that rewrites the catalog.
 func TestUpdateUnsupportedVersionKept(t *testing.T) {
 	base, _ := newBaseFile(t, pdf.V1_4, nil)
 	data := bytes.Clone(base.Data)
@@ -2172,5 +2173,48 @@ func TestUpdaterAllocSkipsObjectZero(t *testing.T) {
 				seen[ref.Number()] = true
 			}
 		})
+	}
+}
+
+// TestUpdateCatalogCustomKept verifies that custom catalog entries of the
+// base file survive an update that rewrites the catalog.
+func TestUpdateCatalogCustomKept(t *testing.T) {
+	base, _ := newBaseFile(t, pdf.V1_4, nil)
+	data := bytes.Clone(base.Data)
+	pagesRef := reopen(t, data).GetMeta().Catalog.Pages
+	prev := lastStartXRef(t, data)
+	size := trailerSize(t, data)
+
+	buf := bytes.NewBuffer(data)
+	pos := buf.Len()
+	fmt.Fprintf(buf, "xref\n0 0\ntrailer\n<< /Size %d /Root << /Type /Catalog /Pages %d 0 R /ABCD_Data %d 0 R /XXPrivate (x) /Bogus 1 >> /Prev %d >>\nstartxref\n%d\n%%%%EOF\n",
+		size, pagesRef.Number(), pagesRef.Number(), prev, pos)
+	f := &memfile.MemFile{Data: buf.Bytes()}
+
+	want := pdf.Dict{
+		"ABCD_Data": pagesRef,
+		"XXPrivate": pdf.String("x"),
+	}
+	if got := reopen(t, f.Data).GetMeta().Catalog.Custom; !reflect.DeepEqual(got, want) {
+		t.Fatalf("base Custom = %v, want %v", got, want)
+	}
+
+	w, err := pdf.NewUpdater(f, int64(len(f.Data)), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat := *w.GetMeta().Catalog
+	cat.PageMode = "UseOutlines"
+	w.GetMeta().Catalog = &cat
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	c := reopen(t, f.Data).GetMeta().Catalog
+	if c.PageMode != "UseOutlines" {
+		t.Errorf("PageMode = %q after update", c.PageMode)
+	}
+	if !reflect.DeepEqual(c.Custom, want) {
+		t.Errorf("Custom = %v after update, want %v", c.Custom, want)
 	}
 }

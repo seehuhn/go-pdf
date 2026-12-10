@@ -45,8 +45,8 @@ var ErrTooComplex = errors.New("redact: document too complex")
 var ErrEncrypted = errors.New("redact: input is encrypted but Options.Writer is nil")
 
 // ErrUnsupportedVersion is returned when the input declares a PDF version,
-// in the file header or in the catalog's /Version entry, which the library
-// cannot write.
+// in the file header or in the catalog's /Version entry, which is not
+// one of the versions 1.0 to 1.7 and 2.0 known to the library.
 var ErrUnsupportedVersion = errors.New("redact: unsupported PDF version")
 
 // UnusableRedactionError is returned when a page has an annotation of
@@ -65,8 +65,8 @@ func (e *UnusableRedactionError) Error() string {
 
 // Write reads the document from r and writes to w a copy in which the
 // redaction annotations of all pages are applied.  The copy has the PDF
-// version of the input, or a higher one; an input whose version the library
-// cannot write gives [ErrUnsupportedVersion].
+// version of the input, or a higher one; an input whose version is not one
+// of 1.0 to 1.7 and 2.0 gives [ErrUnsupportedVersion].
 //
 // If the input has a file identifier, and the output version allows its
 // length (PDF 2.0 requires at least 16 bytes), the output keeps the
@@ -818,6 +818,9 @@ func (red *redactor) copyCatalog(pagesRef pdf.Reference) error {
 		}
 		*f.dst = cp
 	}
+
+	// src.Custom is not copied: the content of private entries cannot be
+	// checked against the regions
 
 	if src.Outlines != 0 {
 		cp, err := red.copier.CopyReference(src.Outlines)

@@ -16,6 +16,8 @@ import (
 // Indirect objects are allocated in the target file as needed, and references
 // are translated accordingly.
 //
+// After a method has returned an error, the Copier must not be used again.
+//
 // A stream is copied in its encoded form.  A stream whose data is stored
 // outside the stream (/F entry) is copied as it stands, unless the target
 // file was created with [WriterOptions.InlineExternal].  Even then, the
@@ -40,6 +42,17 @@ type Copier struct {
 	// redirect holds the replacements installed by [Copier.Redirect], which
 	// apply in every role
 	redirect map[Reference]Reference
+
+	// pending holds the references which have been allocated in the target
+	// file but whose objects have not been copied yet
+	pending []pendingCopy
+}
+
+// pendingCopy is an object which still has to be copied to the target file.
+type pendingCopy struct {
+	src  Reference
+	dst  Reference
+	role copyRole
 }
 
 // copyRole says how an object is reached during a copy.  Embedded file
@@ -119,7 +132,7 @@ func NewCopier(w *Writer, r Getter) *Copier {
 //
 // The returned object is guaranteed to be the same type as the input object.
 func (c *Copier) Copy(obj Native) (Native, error) {
-	return c.copy(obj, rolePlain)
+	return runCopy(c, func() (Native, error) { return c.copy(obj, rolePlain) })
 }
 
 func (c *Copier) copy(obj Native, role copyRole) (Native, error) {
@@ -228,7 +241,7 @@ func (c *Copier) copyStreamInline(x *Stream) (*Stream, error) {
 	for _, key := range externalStreamKeys {
 		delete(rest, key)
 	}
-	res, err := c.CopyDict(rest)
+	res, err := c.copyDict(rest, rolePlain)
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +290,7 @@ func (c *Copier) inlineData(x *Stream) (data []byte, filter, parms Object, err e
 // reference allocates an object number in the target file, so map order would
 // make the output depend on the run.
 func (c *Copier) CopyDict(obj Dict) (Dict, error) {
-	return c.copyDict(obj, rolePlain)
+	return runCopy(c, func() (Dict, error) { return c.copyDict(obj, rolePlain) })
 }
 
 func (c *Copier) copyDict(obj Dict, role copyRole) (Dict, error) {
@@ -312,7 +325,7 @@ func (c *Copier) copyStreamDict(src Dict) (Dict, error) {
 	delete(rest, "Filter")
 	delete(rest, "DecodeParms")
 	delete(rest, "DP")
-	res, err := c.CopyDict(rest)
+	res, err := c.copyDict(rest, rolePlain)
 	if err != nil {
 		return nil, err
 	}
@@ -345,7 +358,7 @@ func (c *Copier) copyFilterEntries(dst Dict, filter, parms Object) error {
 		if e.key == "Filter" {
 			inlined = expandFilterNames(inlined)
 		}
-		repl, err := c.Copy(inlined)
+		repl, err := c.copy(inlined, rolePlain)
 		if err != nil {
 			return err
 		}
@@ -397,7 +410,7 @@ func inlineFilterRefs(r Getter, val Object) (Native, error) {
 
 // CopyArray copies an array from the source file to the target file.
 func (c *Copier) CopyArray(obj Array) (Array, error) {
-	return c.copyArray(obj, rolePlain)
+	return runCopy(c, func() (Array, error) { return c.copyArray(obj, rolePlain) })
 }
 
 func (c *Copier) copyArray(obj Array, role copyRole) (Array, error) {
@@ -425,9 +438,11 @@ func (c *Copier) copyArray(obj Array, role copyRole) (Array, error) {
 // This method shortens chains of indirect references, the returned reference
 // always points to a direct object.
 func (c *Copier) CopyReference(obj Reference) (Reference, error) {
-	return c.copyReference(obj, rolePlain)
+	return runCopy(c, func() (Reference, error) { return c.copyReference(obj, rolePlain) })
 }
 
+// copyReference allocates the copy of a reference and queues the target
+// object for copying.
 func (c *Copier) copyReference(obj Reference, role copyRole) (Reference, error) {
 	if newRef, ok := c.redirect[obj]; ok {
 		return newRef, nil
@@ -445,23 +460,46 @@ func (c *Copier) copyReference(obj Reference, role copyRole) (Reference, error) 
 	}
 	newRef := c.w.Alloc()
 	c.trans[key] = newRef
-
-	val, err := Resolve(c.r, obj)
-	if IsReadError(err) {
-		return 0, err
-	}
-	// a reference to a malformed or undefined source object resolves to
-	// null (PDF 2.0, 7.3.10); leave val nil and copy null in its place
-	trans, err := c.copy(val, role)
-	if err != nil {
-		return 0, err
-	}
-	err = c.w.Put(newRef, trans)
-	if err != nil {
-		return 0, err
-	}
-
+	c.pending = append(c.pending, pendingCopy{src: obj, dst: newRef, role: role})
 	return newRef, nil
+}
+
+// flush copies the queued objects, and the objects they refer to, to the
+// target file.
+func (c *Copier) flush() error {
+	for len(c.pending) > 0 {
+		p := c.pending[len(c.pending)-1]
+		c.pending = c.pending[:len(c.pending)-1]
+
+		val, err := Resolve(c.r, p.src)
+		if IsReadError(err) {
+			return err
+		}
+		// a reference to a malformed or undefined source object resolves to
+		// null (PDF 2.0, 7.3.10); leave val nil and copy null in its place
+		trans, err := c.copy(val, p.role)
+		if err == nil {
+			err = c.w.Put(p.dst, trans)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// runCopy runs work, which queues the objects it reaches, and then copies
+// the queued objects.
+func runCopy[T any](c *Copier, work func() (T, error)) (T, error) {
+	res, err := work()
+	if err == nil {
+		err = c.flush()
+	}
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return res, nil
 }
 
 // Redirect replaces an indirect object in the old file with one in the new file.

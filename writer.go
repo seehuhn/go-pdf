@@ -190,19 +190,114 @@ type allocatedObject struct {
 // Create creates a PDF file with the given name and opens it for output. If a
 // file with the same name already exists, it will be overwritten.
 //
+// The valid versions and options are the same as for [NewWriter].  If v or
+// opt is invalid, an error is returned and the file is neither created nor
+// changed.
+//
 // After writing the content to the file, [Writer.Close] must be called to
 // write the PDF trailer and close the underlying file.
 func Create(name string, v Version, opt *WriterOptions) (*Writer, error) {
+	if err := checkWriterOptions(v, opt); err != nil {
+		return nil, err
+	}
 	fd, err := os.Create(name)
 	if err != nil {
 		return nil, err
 	}
 	pdf, err := NewWriter(fd, v, opt)
 	if err != nil {
+		fd.Close()
 		return nil, err
 	}
 	pdf.closeOrigW = true
 	return pdf, nil
+}
+
+// checkWriterOptions returns an error if a file with version v cannot be
+// written with the options opt.  A nil opt stands for the default options.
+// NewWriter fails after this check only if the output cannot be written or
+// no random numbers are available.
+//
+// Some of the checks repeat those of [MetadataStream.Embed] and of the
+// security handler, so that invalid options are found before anything is
+// written.
+func checkWriterOptions(v Version, opt *WriterOptions) error {
+	if _, err := v.ToString(); err != nil {
+		return err
+	}
+	if opt == nil {
+		return nil
+	}
+
+	useEncryption := opt.UserPassword != "" || opt.OwnerPassword != ""
+	if useEncryption {
+		if v == V1_0 {
+			return &VersionError{Operation: "PDF encryption", Earliest: V1_1}
+		}
+		// PDF 2.0 files use security handler revision 6, which takes
+		// UTF-8 passwords; earlier revisions take PDFDocEncoding
+		for _, pwd := range []string{opt.UserPassword, opt.OwnerPassword} {
+			var err error
+			if v >= V2_0 {
+				_, err = utf8Passwd(pwd)
+			} else {
+				_, err = padPasswd(pwd)
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
+
+	methods := []CryptMethod{opt.EncryptStreams, opt.EncryptStrings, opt.EncryptEmbeddedFiles}
+	if slices.ContainsFunc(methods, func(m CryptMethod) bool { return m != CryptDefault }) {
+		if !useEncryption {
+			return errors.New("encryption method set without a password")
+		}
+		if v < V1_6 {
+			return &VersionError{Operation: "per-class encryption methods", Earliest: V1_6}
+		}
+		if !slices.ContainsFunc(methods, func(m CryptMethod) bool { return m != CryptIdentity }) {
+			return errors.New("encryption enabled but all data stored as plaintext")
+		}
+		if v >= V2_0 && slices.Contains(methods, CryptRC4) {
+			return errors.New("RC4 encryption not available in PDF 2.0")
+		}
+	}
+
+	if m := opt.DocumentMetadata; m != nil {
+		if v < V1_4 {
+			return &VersionError{Operation: "XMP metadata stream", Earliest: V1_4}
+		}
+		if m.Data.PadToLength > 0 && !m.Plaintext {
+			return errors.New("MetadataStream: PadToLength requires Plaintext")
+		}
+		if m.Plaintext && useEncryption && v < V1_6 {
+			return &VersionError{Operation: "plaintext document metadata", Earliest: V1_6}
+		}
+		// the packet may not fit into PadToLength bytes
+		if err := m.Data.Write(io.Discard, nil); err != nil {
+			return err
+		}
+	}
+
+	if opt.ID != nil {
+		if v == V1_0 {
+			return &VersionError{Operation: "PDF file identifiers", Earliest: V1_1}
+		}
+		if len(opt.ID) > 2 {
+			return errors.New("file identifier has more than two elements")
+		}
+		if v >= V2_0 {
+			for _, id := range opt.ID {
+				if len(id) < 16 {
+					return errInvalidID
+				}
+			}
+		}
+	}
+
+	return nil
 }
 
 // outputOptionsFor returns the default output options for version v,
@@ -221,59 +316,29 @@ func outputOptionsFor(v Version, humanReadable bool) OutputOptions {
 
 // NewWriter prepares a PDF file for writing, using the provided io.Writer.
 //
+// The valid versions are 1.0 to 1.9 and 2.0 to 2.9.  The file header
+// carries the given version.  For versions newer than the ones the library
+// knows, the file is laid out as for the newest known version below it.
+// If v or opt is invalid, an error is returned and nothing is written to w.
+//
 // After writing the content to the file, [Writer.Close] must be called to
 // write the PDF trailer.
 func NewWriter(w io.Writer, v Version, opt *WriterOptions) (*Writer, error) {
+	if err := checkWriterOptions(v, opt); err != nil {
+		return nil, err
+	}
 	if opt == nil {
 		opt = &WriterOptions{}
 	}
 
-	versionString, err := v.ToString() // check for valid version
-	if err != nil {
-		return nil, err
-	}
-
 	useEncryption := opt.UserPassword != "" || opt.OwnerPassword != ""
-	if useEncryption && v == V1_0 {
-		return nil, &VersionError{Operation: "PDF encryption", Earliest: V1_1}
-	}
 	unencryptedMetadata := opt.DocumentMetadata != nil && opt.DocumentMetadata.Plaintext
-	if unencryptedMetadata && useEncryption {
-		if v < V1_6 {
-			return nil, &VersionError{Operation: "plaintext document metadata", Earliest: V1_6}
-		}
-	}
-	methods := []CryptMethod{opt.EncryptStreams, opt.EncryptStrings, opt.EncryptEmbeddedFiles}
-	if slices.ContainsFunc(methods, func(m CryptMethod) bool { return m != CryptDefault }) {
-		if !useEncryption {
-			return nil, errors.New("encryption method set without a password")
-		}
-		if v < V1_6 {
-			return nil, &VersionError{Operation: "per-class encryption methods", Earliest: V1_6}
-		}
-		if !slices.ContainsFunc(methods, func(m CryptMethod) bool { return m != CryptIdentity }) {
-			return nil, errors.New("encryption enabled but all data stored as plaintext")
-		}
-		if v >= V2_0 && slices.Contains(methods, CryptRC4) {
-			return nil, errors.New("RC4 encryption not available in PDF 2.0")
-		}
-	}
 	needID := opt.ID != nil || useEncryption || v >= V2_0
-	if needID && v == V1_0 {
-		return nil, &VersionError{Operation: "PDF file identifiers", Earliest: V1_1}
-	}
 
 	trailer := Dict{}
 
 	var ID [][]byte
 	if needID {
-		if v >= V2_0 {
-			for _, id := range opt.ID {
-				if len(id) < 16 {
-					return nil, errInvalidID
-				}
-			}
-		}
 		switch len(opt.ID) {
 		case 0:
 			id := make([]byte, 16)
@@ -284,10 +349,8 @@ func NewWriter(w io.Writer, v Version, opt *WriterOptions) (*Writer, error) {
 			ID = [][]byte{id, id}
 		case 1:
 			ID = [][]byte{opt.ID[0], opt.ID[0]}
-		case 2:
-			ID = opt.ID
 		default:
-			return nil, errors.New("file identifier has more than two elements")
+			ID = opt.ID
 		}
 		trailer["ID"] = Array{String(ID[0]), String(ID[1])}
 	}
@@ -413,7 +476,7 @@ func NewWriter(w io.Writer, v Version, opt *WriterOptions) (*Writer, error) {
 	}
 	pdf.rm = NewResourceManager(pdf)
 
-	_, err = fmt.Fprintf(pdf.w, "%%PDF-%s\n%%\x80\x80\x80\x80\n", versionString)
+	_, err := fmt.Fprintf(pdf.w, "%%PDF-%s\n%%\x80\x80\x80\x80\n", v.String())
 	if err != nil {
 		return nil, err
 	}

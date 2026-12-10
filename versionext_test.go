@@ -6,6 +6,8 @@ package pdf_test
 import (
 	"bytes"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"seehuhn.de/go/pdf"
@@ -38,10 +40,88 @@ func TestReadFutureVersion(t *testing.T) {
 	}
 }
 
-// TestWriteFutureVersion checks that the writer refuses versions beyond
-// MaxVersion.
+// TestWriteFutureVersion checks that the writer accepts the version labels
+// 1.n and 2.n, keeps the label in the file, and rejects other versions.
 func TestWriteFutureVersion(t *testing.T) {
-	if _, err := pdf.NewWriter(io.Discard, pdf.Version(203), nil); err == nil {
-		t.Error("writer accepted a version beyond MaxVersion")
+	for _, v := range []pdf.Version{108, 109, 201, 203, 209} {
+		w, buf := memfile.NewPDFWriter(t, v, nil)
+		if err := w.Close(); err != nil {
+			t.Fatalf("%v: %v", v, err)
+		}
+		r, err := pdf.NewReader(bytes.NewReader(buf.Data), int64(len(buf.Data)), nil)
+		if err != nil {
+			t.Fatalf("%v: %v", v, err)
+		}
+		if got := r.GetMeta().Version; got != v {
+			t.Errorf("version: got %v, want %v", got, v)
+		}
+	}
+
+	for _, v := range []pdf.Version{0, 99, 110, 210, 300} {
+		if _, err := pdf.NewWriter(io.Discard, v, nil); err == nil {
+			t.Errorf("writer accepted version %d", int(v))
+		}
+	}
+}
+
+// TestWriteFutureVersionEncrypted checks that an encrypted file with a
+// version label beyond MaxVersion opens with its password.
+func TestWriteFutureVersionEncrypted(t *testing.T) {
+	opt := &pdf.WriterOptions{UserPassword: "secret"}
+	w, buf := memfile.NewPDFWriter(t, pdf.Version(201), opt)
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ropt := &pdf.ReaderOptions{Password: "secret"}
+	r, err := pdf.NewReader(bytes.NewReader(buf.Data), int64(len(buf.Data)), ropt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.GetMeta().Version; got != pdf.Version(201) {
+		t.Errorf("version: got %v, want 2.1", got)
+	}
+
+	// the file is laid out as for PDF 2.0
+	enc := r.GetMeta().Encryption
+	if enc == nil || enc.Streams != pdf.CryptAES || enc.KeyLength != 256 {
+		t.Errorf("encryption %v, want AES with a 256-bit key", enc)
+	}
+}
+
+// A file with an unknown version label is laid out as for the newest known
+// version below it.
+func TestWriteFutureVersionLayout(t *testing.T) {
+	xrefStream := func(v pdf.Version) bool {
+		w, buf := memfile.NewPDFWriter(t, v, nil)
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return bytes.Contains(buf.Data, []byte("/XRef"))
+	}
+	if !xrefStream(pdf.V1_7) {
+		t.Fatal("bad input: PDF 1.7 has no cross-reference stream")
+	}
+	if !xrefStream(pdf.Version(108)) {
+		t.Error("PDF 1.8 has no cross-reference stream")
+	}
+}
+
+// An invalid version does not touch an existing file.
+func TestCreateInvalidVersionKeepsFile(t *testing.T) {
+	name := filepath.Join(t.TempDir(), "x.pdf")
+	content := []byte("existing content")
+	if err := os.WriteFile(name, content, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pdf.Create(name, pdf.Version(300), nil); err == nil {
+		t.Fatal("version 3.0 accepted")
+	}
+	got, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, content) {
+		t.Errorf("file changed: %q", got)
 	}
 }

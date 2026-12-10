@@ -26,9 +26,16 @@ type MetaInfo struct {
 	// dictionary.
 	Info *Info
 
-	// Trailer is the trailer dictionary for the file. All entries relating to
-	// the cross-reference table, and the entries corresponding to the `ID`,
-	// `Catalog` and `Info` fields above, are omitted.
+	// Trailer holds the entries of the trailer dictionary which describe the
+	// document: Root, Info, ID and Encrypt as stored in the file, and the
+	// entries with second-class or third-class (private) names.  Entries
+	// relating to the cross-reference table are omitted.  For a file being
+	// written, ID and Encrypt are set by NewWriter; the new Root and Info
+	// entries are written when the file is closed and do not appear here.
+	// For a file being updated, the entries are those of the base file.
+	//
+	// The Catalog, Info and ID fields above give the decoded values of the
+	// Root, Info and ID entries.
 	Trailer Dict
 
 	// Permissions records the access permissions granted when the file
@@ -88,8 +95,10 @@ func (e *Encryption) String() string {
 // Version represents a version of the PDF standard.
 //
 // Versions are encoded as 100*major+minor.  The zero value means "no version
-// set".  Reading a file can yield a version the library cannot write.  Use
-// [Version.IsSupported] to test whether a version can be written.
+// set".  Reading a file can yield any version which the file header allows.
+// Use [Version.IsWritable] to test whether files can be written with a
+// version, and [Version.IsSupported] to test whether the library knows the
+// rules of a version.
 type Version int
 
 // PDF versions supported by this library.
@@ -110,7 +119,7 @@ const (
 
 // ParseVersion parses a PDF version string such as "1.7" or "2.0".
 // Any well-formed version string parses successfully, including versions
-// the library cannot write, so that files written against another
+// the library has no rules for, so that files written against another
 // version of the standard can still be read.
 func ParseVersion(verString string) (Version, error) {
 	if len(verString) != 3 || verString[1] != '.' {
@@ -124,19 +133,24 @@ func ParseVersion(verString string) (Version, error) {
 	return Version(100*int(major-'0') + int(minor-'0')), nil
 }
 
-// IsSupported reports whether ver is one of the PDF versions this library
-// supports, namely 1.0 to 1.7 and 2.0.  Other versions can be read, but a
-// file cannot be written against them.
+// IsSupported reports whether ver is one of the PDF versions the library
+// knows, namely 1.0 to 1.7 and 2.0.
 func (ver Version) IsSupported() bool {
 	return ver >= V1_0 && ver <= V1_7 || ver == V2_0
 }
 
+// IsWritable reports whether files can be written with version ver, namely
+// 1.0 to 1.9 and 2.0 to 2.9.
+func (ver Version) IsWritable() bool {
+	return ver >= V1_0 && ver <= 109 || ver >= V2_0 && ver <= 209
+}
+
 // ToString returns the string representation of ver, e.g. "1.7".
-// If the library cannot write ver, an error is returned; use
-// [Version.String] to format versions read from files written against
-// another version of the standard.
+// The valid versions are those for which [Version.IsWritable] reports true;
+// for other values an error is returned.  Use [Version.String] to format any
+// version.
 func (ver Version) ToString() (string, error) {
-	if !ver.IsSupported() {
+	if !ver.IsWritable() {
 		return "", errVersion
 	}
 	return ver.String(), nil

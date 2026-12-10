@@ -154,7 +154,7 @@ func FuzzAnnotationRoundTrip(f *testing.F) {
 
 		// reading accepts versions the writer cannot reproduce
 		version := pdf.GetVersion(r)
-		if !version.IsSupported() {
+		if !version.IsWritable() {
 			t.Skip("version cannot be written")
 		}
 
@@ -265,7 +265,7 @@ func FuzzPageRoundTrip(f *testing.F) {
 
 		// reading accepts versions the writer cannot reproduce
 		version := pdf.GetVersion(r)
-		if !version.IsSupported() {
+		if !version.IsWritable() {
 			t.Skip("version cannot be written")
 		}
 
@@ -380,7 +380,7 @@ func FuzzFormRoundTrip(f *testing.F) {
 
 		// reading accepts versions the writer cannot reproduce
 		version := pdf.GetVersion(r)
-		if !version.IsSupported() {
+		if !version.IsWritable() {
 			t.Skip("version cannot be written")
 		}
 
@@ -505,7 +505,7 @@ func FuzzCatalogRoundTrip(f *testing.F) {
 
 		// reading accepts versions the writer cannot reproduce
 		version := pdf.GetVersion(r)
-		if !version.IsSupported() {
+		if !version.IsWritable() {
 			t.Skip("version cannot be written")
 		}
 

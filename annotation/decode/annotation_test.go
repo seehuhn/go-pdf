@@ -423,7 +423,7 @@ func FuzzRoundTrip(f *testing.F) {
 
 		// Make sure we can write the annotation, and read it back.
 		version := pdf.GetVersion(r)
-		if !version.IsSupported() {
+		if !version.IsWritable() {
 			t.Skip("version cannot be written")
 		}
 		roundTripFile(t, version, annot)

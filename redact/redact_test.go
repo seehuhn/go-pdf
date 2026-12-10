@@ -322,7 +322,7 @@ func TestCatalogFieldsHandled(t *testing.T) {
 		"OpenAction", "AA", "URI", "AcroForm", "Metadata", "StructTreeRoot",
 		"MarkInfo", "Lang", "SpiderInfo", "OutputIntents", "PieceInfo",
 		"OCProperties", "Perms", "Legal", "Requirements", "Collection",
-		"NeedsRendering", "DSS", "AF", "DPartRoot",
+		"NeedsRendering", "DSS", "AF", "DPartRoot", "Custom",
 	} {
 		handled[name] = true
 	}
@@ -381,6 +381,61 @@ func TestWriteRaisesVersionForCatalog(t *testing.T) {
 	}
 	if rr.GetMeta().Catalog.OCProperties == nil {
 		t.Error("lost /OCProperties")
+	}
+}
+
+// TestWriteDropsCustomCatalogEntries checks that private catalog entries,
+// and the objects they refer to, are not copied to the output.
+func TestWriteDropsCustomCatalogEntries(t *testing.T) {
+	const marker = "customMarkerQ7"
+	w, buf := memfile.NewPDFWriter(t, pdf.V1_4, nil)
+	pagesRef := w.Alloc()
+	pageRef := w.Alloc()
+	err := w.Put(pagesRef, pdf.Dict{
+		"Type":  pdf.Name("Pages"),
+		"Kids":  pdf.Array{pageRef},
+		"Count": pdf.Integer(1),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = w.Put(pageRef, pdf.Dict{
+		"Type":     pdf.Name("Page"),
+		"Parent":   pagesRef,
+		"MediaBox": pdf.Array{pdf.Integer(0), pdf.Integer(0), pdf.Integer(100), pdf.Integer(100)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataRef := w.Alloc()
+	if err := w.Put(dataRef, pdf.String(marker)); err != nil {
+		t.Fatal(err)
+	}
+	cat := w.GetMeta().Catalog
+	cat.Pages = pagesRef
+	cat.Custom = pdf.Dict{
+		"XXPrivate": dataRef,
+		"ABCD_Data": pdf.Dict{"Note": pdf.String(marker + "inline")},
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	r := openPDF(t, buf.Data)
+	if r.GetMeta().Catalog.Custom == nil {
+		t.Fatal("test input has no custom catalog entries")
+	}
+
+	var out bytes.Buffer
+	if err := Write(&out, r, nil); err != nil {
+		t.Fatal(err)
+	}
+	rr := openPDF(t, out.Bytes())
+	if got := rr.GetMeta().Catalog.Custom; got != nil {
+		t.Errorf("output has custom catalog entries: %v", got)
+	}
+	if bytes.Contains(out.Bytes(), []byte(marker)) {
+		t.Error("output contains data of a custom catalog entry")
 	}
 }
 

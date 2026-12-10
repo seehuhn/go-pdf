@@ -271,7 +271,7 @@ func FuzzRoundTrip(f *testing.F) {
 		// that files written against a future version of the standard can
 		// still be read (see [pdf.ParseVersion]).
 		version := pdf.GetVersion(r)
-		if !version.IsSupported() {
+		if !version.IsWritable() {
 			t.Skip("version not supported")
 		}
 

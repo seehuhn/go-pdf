@@ -5,6 +5,7 @@ package pdf
 
 import (
 	"bytes"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -210,7 +211,7 @@ func TestCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if *cat0 != *cat1 {
+	if !reflect.DeepEqual(cat0, cat1) {
 		t.Errorf("Catalog wrongly decoded: %v", cat1)
 	}
 }

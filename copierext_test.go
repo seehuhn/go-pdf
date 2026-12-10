@@ -6,6 +6,7 @@ package pdf_test
 import (
 	"bytes"
 	"errors"
+	"runtime/debug"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -147,5 +148,92 @@ func TestCopyReferenceSameFile(t *testing.T) {
 	}
 	if n := bytes.Count(f.Data[before:], []byte("/old")); n != 0 {
 		t.Errorf("source object copied into the update %d times", n)
+	}
+}
+
+func TestCopyLongReferenceChain(t *testing.T) {
+	// a deep chain must not exhaust the Go stack, which ends the process
+	const n = 50000
+	old := debug.SetMaxStack(4 << 20)
+	t.Cleanup(func() { debug.SetMaxStack(old) })
+
+	// build the chain without recursion: object i is [i+1], the last is 42
+	orig, _ := memfile.NewPDFWriter(t, pdf.V2_0, nil)
+	refs := make([]pdf.Reference, n)
+	for i := range refs {
+		refs[i] = orig.Alloc()
+	}
+	for i, ref := range refs {
+		var obj pdf.Object = pdf.Integer(42)
+		if i+1 < n {
+			obj = pdf.Array{refs[i+1]}
+		}
+		if err := orig.Put(ref, obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	dest, _ := memfile.NewPDFWriter(t, pdf.V2_0, nil)
+	copier := pdf.NewCopier(dest, orig)
+	start, err := copier.CopyReference(refs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// walk to the far end of the copied chain
+	var obj pdf.Native = start
+	steps := 0
+	for {
+		ref, ok := obj.(pdf.Reference)
+		if !ok {
+			break
+		}
+		obj, err = dest.Get(ref, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if arr, ok := obj.(pdf.Array); ok {
+			if len(arr) != 1 {
+				t.Fatalf("unexpected array length %d", len(arr))
+			}
+			obj = arr[0].(pdf.Native)
+			steps++
+		}
+	}
+	if steps != n-1 || obj != pdf.Integer(42) {
+		t.Errorf("wrong chain end: %d steps, %v", steps, obj)
+	}
+}
+
+// failingGetter is a [pdf.Getter] whose Get fails for the chosen references.
+type failingGetter struct {
+	pdf.Getter
+	fail map[pdf.Reference]bool
+}
+
+func (g *failingGetter) Get(ref pdf.Reference, canObjStm bool) (pdf.Native, error) {
+	if g.fail[ref] {
+		return nil, errors.New("read failure")
+	}
+	return g.Getter.Get(ref, canObjStm)
+}
+
+// A source object which cannot be read makes the copy fail, also when it is
+// reached only through other indirect objects.
+func TestCopierReadError(t *testing.T) {
+	src, _ := memfile.NewPDFWriter(t, pdf.V2_0, nil)
+	outer, bad := src.Alloc(), src.Alloc()
+	if err := src.Put(outer, pdf.Array{bad}); err != nil {
+		t.Fatal(err)
+	}
+	if err := src.Put(bad, pdf.Integer(2)); err != nil {
+		t.Fatal(err)
+	}
+	getter := &failingGetter{Getter: src, fail: map[pdf.Reference]bool{bad: true}}
+
+	dest, _ := memfile.NewPDFWriter(t, pdf.V2_0, nil)
+	copier := pdf.NewCopier(dest, getter)
+	if _, err := copier.CopyDict(pdf.Dict{"A": outer}); err == nil {
+		t.Error("copy of unreadable object succeeded")
 	}
 }

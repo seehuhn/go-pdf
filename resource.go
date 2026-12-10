@@ -107,6 +107,7 @@ func (e *EmbedHelper) Store(enc Encoder) (Reference, error) {
 // CopierFrom returns a [Copier] which copies objects from the file read by x
 // into the output file.  Repeated calls with the same x return the same
 // Copier, so that objects shared between resources are copied only once.
+// An Embedder which receives an error from this Copier must return an error.
 func (e *EmbedHelper) CopierFrom(x *Extractor) *Copier {
 	if c, ok := e.copiers[x]; ok {
 		return c

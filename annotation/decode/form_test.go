@@ -385,7 +385,7 @@ func FuzzFormRoundTrip(f *testing.F) {
 		form1 := idx.Form
 
 		version := pdf.GetVersion(r)
-		if !version.IsSupported() {
+		if !version.IsWritable() {
 			t.Skip("version cannot be written")
 		}
 		form2 := roundTripForm(t, version, form1)

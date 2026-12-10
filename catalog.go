@@ -146,6 +146,12 @@ type Catalog struct {
 	// DPartRoot (optional, PDF 2.0) describes the document parts hierarchy for
 	// this PDF document.
 	DPartRoot Object
+
+	// Custom contains the entries whose keys are second-class or third-class
+	// names, which are reserved for private extensions.  The values are
+	// stored as they appear in the file; references are not followed.
+	// The field is nil if the catalog has no such entry.
+	Custom Dict
 }
 
 // DecodeCatalog reads the document catalog dictionary and returns its
@@ -232,6 +238,17 @@ func DecodeCatalog(c Cursor, obj Object, _ bool) (*Catalog, error) {
 		return nil, err
 	}
 
+	var custom Dict
+	for key, val := range dict {
+		if val == nil || !(key.isSecondClassName() || key.isThirdClassName()) {
+			continue
+		}
+		if custom == nil {
+			custom = make(Dict)
+		}
+		custom[key] = val
+	}
+
 	return &Catalog{
 		Version:           version,
 		Extensions:        dict["Extensions"],
@@ -264,6 +281,7 @@ func DecodeCatalog(c Cursor, obj Object, _ bool) (*Catalog, error) {
 		DSS:               dict["DSS"],
 		AF:                dict["AF"],
 		DPartRoot:         dict["DPartRoot"],
+		Custom:            custom,
 	}, nil
 }
 
@@ -339,14 +357,21 @@ func (c *Catalog) Encode(rm *ResourceManager) (Native, error) {
 		}
 	}
 
-	dict := Dict{
-		"Type":  Name("Catalog"),
-		"Pages": c.Pages,
+	dict := Dict{}
+	for key, val := range c.Custom {
+		if !key.isSecondClassName() && !key.isThirdClassName() {
+			return nil, fmt.Errorf("Catalog: invalid custom key %q", key)
+		}
+		if val != nil {
+			dict[key] = val
+		}
 	}
+	dict["Type"] = Name("Catalog")
+	dict["Pages"] = c.Pages
 
 	if c.Version != 0 {
-		// versions the library cannot write itself, such as 1.8 read
-		// from an existing file, are written through unchanged
+		// versions the library has no rules for, such as 1.8 read from
+		// an existing file, are written through unchanged
 		dict["Version"] = Name(c.Version.String())
 	}
 

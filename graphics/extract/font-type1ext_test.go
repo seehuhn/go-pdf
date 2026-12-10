@@ -255,7 +255,7 @@ func FuzzType1Dict(f *testing.F) {
 		// Make sure we can write the dict, and read it back.
 		// reading accepts versions the writer cannot reproduce
 		version := pdf.GetVersion(r)
-		if !version.IsSupported() {
+		if !version.IsWritable() {
 			t.Skip("version cannot be written")
 		}
 

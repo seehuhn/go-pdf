@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("%PDF-1.0\n1 0 obj/}\n2 0 obj 1 0R0\n7 0 obj<</Type/Catalog/Pages 1 0R>>0")
