@@ -36,8 +36,8 @@ golang.org/x/tools v0.1.12/go.mod h1:hNGJHUnrk76NpqgfD5Aqm5Crs+Hm0VOH/i9J2+nxYbc
 golang.org/x/xerrors v0.0.0-20190717185122-a985d3407aa7/go.mod h1:I/5z698sn9Ka8TeJc9MKroUUfqBBauWjQqLJ2OPfmY0=
 seehuhn.de/go/dag v1.0.1 h1:kzfjO8poRXlRImb4hRrA66W/uaIyWRjU3/QwytApNIs=
 seehuhn.de/go/dag v1.0.1/go.mod h1:se0NAaAL9aI9pRBRK0EvlY3572GJTsF0J7RwMXEiKz4=
-seehuhn.de/go/geom v0.8.1-0.20261203232844-c5e366bbf4f7 h1:bZQCeOn09Q1lxZYEcONt0tI5K6Gk9K/sl5TF/UEIc4w=
-seehuhn.de/go/geom v0.8.1-0.20261203232844-c5e366bbf4f7/go.mod h1:Y2VmuRk9WyTa06EhyfMuV6hpLW3aXyDb7oBpCCLfZiY=
+seehuhn.de/go/geom v0.8.1-0.20261210131451-6ab05244242c h1:b+J7+uln4aER6babynGAODtqPohP3gImkUOqbLOhqE0=
+seehuhn.de/go/geom v0.8.1-0.20261210131451-6ab05244242c/go.mod h1:Y2VmuRk9WyTa06EhyfMuV6hpLW3aXyDb7oBpCCLfZiY=
 seehuhn.de/go/icc v0.8.1-0.20261118065723-d61fb07df60d h1:oLqKgHa80DY7T6Mf8jnO2BGReA4aJavOld9dK23Kl/A=
 seehuhn.de/go/icc v0.8.1-0.20261118065723-d61fb07df60d/go.mod h1:Vr5F9IBZ7K3MtM6TKAo93vvIbHhqkQFU74rKj6V1Uhg=
 seehuhn.de/go/jpx v0.8.1-0.20261119102706-232acc1fb755 h1:Eoit1/aO1a/MNO4v+mHY+p64qHRNEoN46DqpS7rrnRI=

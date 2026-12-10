@@ -8,7 +8,7 @@ require (
 	golang.org/x/image v0.44.0
 	golang.org/x/term v0.40.0
 	golang.org/x/text v0.40.0
-	seehuhn.de/go/geom v0.8.1-0.20261203232844-c5e366bbf4f7
+	seehuhn.de/go/geom v0.8.1-0.20261210131451-6ab05244242c
 	seehuhn.de/go/icc v0.8.1-0.20261118065723-d61fb07df60d
 	seehuhn.de/go/jpx v0.8.1-0.20261119102706-232acc1fb755
 	seehuhn.de/go/membudget v0.8.1-0.20261117190015-60113a228150

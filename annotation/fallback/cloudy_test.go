@@ -194,6 +194,25 @@ func TestCloudOutlineTrimToCloud(t *testing.T) {
 	}
 }
 
+// TestCloudOutlineTrimToCloudTiny checks trimming against a cloud whose
+// bulges are too small for a 2000th of their size to be represented in
+// float64.
+func TestCloudOutlineTrimToCloudTiny(t *testing.T) {
+	const s = 1e-322
+	square := []vec.Vec2{{X: 0, Y: 0}, {X: s, Y: 0}, {X: s, Y: s}, {X: 0, Y: s}}
+	co := newCloudOutline(square, 1, 0)
+	if co == nil {
+		t.Fatal("expected a cloud outline for the tiny square")
+	}
+
+	outside := vec.Vec2{X: -1, Y: s / 2}
+	inside := vec.Vec2{X: s / 2, Y: s / 2}
+	got := co.trimToCloud(outside, inside)
+	if got.Y != inside.Y || got.X < outside.X || got.X > inside.X {
+		t.Errorf("trimmed point %v not on the segment", got)
+	}
+}
+
 // TestCloudOutlineSampleLimit checks that a polygon with coordinates far
 // beyond any page does not make the generator sample an unbounded number of
 // boundary points, or emit a content stream to match.  The spacing follows

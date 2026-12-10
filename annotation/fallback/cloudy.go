@@ -192,12 +192,6 @@ func newCloudOutline(vertices []vec.Vec2, intensity, lw float64) *cloudOutline {
 // a chord from the bulge's end points, so the paths lie in the box round the
 // sample points grown by the longest chord.
 func (co *cloudOutline) isFinite() bool {
-	var maxChord float64
-	for i := range co.numBulges() {
-		p0 := co.points[co.cusps[i]]
-		p3 := co.points[co.cusps[co.bulgeEnd(i)]]
-		maxChord = max(maxChord, p3.Sub(p0).Length())
-	}
 	for _, p := range co.points {
 		if !p.IsFinite() {
 			return false
@@ -210,7 +204,19 @@ func (co *cloudOutline) isFinite() bool {
 	for _, p := range co.points[1:] {
 		bbox.Add(p.X, p.Y)
 	}
-	return bbox.Grow(maxChord).IsFinite()
+	return bbox.Grow(co.maxChord()).IsFinite()
+}
+
+// maxChord returns the longest distance between the two end points of a
+// bulge.
+func (co *cloudOutline) maxChord() float64 {
+	var res float64
+	for i := range co.numBulges() {
+		p0 := co.points[co.cusps[i]]
+		p3 := co.points[co.cusps[co.bulgeEnd(i)]]
+		res = max(res, p3.Sub(p0).Length())
+	}
+	return res
 }
 
 // numBulges returns the number of cloud bulges.
@@ -382,11 +388,17 @@ func (co *cloudOutline) baseAngle() float64 {
 }
 
 // trimToCloud returns where the segment from outside towards inside first
-// crosses the cloud's stroke outline, or inside itself when it never does.
+// crosses the cloud's outline, or inside itself when it never does.
 func (co *cloudOutline) trimToCloud(outside, inside vec.Vec2) vec.Vec2 {
+	// The bulges are replaced by line segments.  The tolerance follows the
+	// size of the bulges, so that the number of segments for a bulge does
+	// not grow with the coordinates of the polygon: a 2000th of a 20pt
+	// bulge is 0.01pt, the precision the path is written with.  The floor
+	// keeps the tolerance positive for bulges too small to divide.
+	tol := max(co.maxChord()/2000, math.SmallestNonzeroFloat64)
+
 	best := inside
 	bestT := math.Inf(1)
-
 	consider := func(a, b vec.Vec2) {
 		p, t, _, ok := linalg.SegmentIntersection(outside, inside, a, b)
 		if ok && t < bestT {
@@ -395,31 +407,21 @@ func (co *cloudOutline) trimToCloud(outside, inside vec.Vec2) vec.Vec2 {
 		}
 	}
 
-	const flattenSteps = 16
-	nBulges := co.numBulges()
-	for i := range nBulges {
-		p0 := co.points[co.cusps[i]]
-		cp1, cp2, endPt := co.bulgeControlPoints(i)
-		flattenCubic(p0, cp1, cp2, endPt, flattenSteps, consider)
-	}
-	if co.hasBase {
-		baseStart := co.points[co.cusps[nBulges]]
-		baseEnd := co.points[co.cusps[0]]
-		consider(baseStart, baseEnd)
+	var cur, start vec.Vec2
+	for cmd, pts := range co.fill().Flatten(tol) {
+		switch cmd {
+		case path.CmdMoveTo:
+			cur, start = pts[0], pts[0]
+		case path.CmdLineTo:
+			consider(cur, pts[0])
+			cur = pts[0]
+		case path.CmdClose:
+			consider(cur, start)
+			cur = start
+		}
 	}
 
 	return best
-}
-
-// flattenCubic approximates a cubic Bezier curve with n line segments and
-// calls consider on each segment's endpoints.
-func flattenCubic(p0, cp1, cp2, p3 vec.Vec2, n int, consider func(a, b vec.Vec2)) {
-	prev := p0
-	for i := 1; i <= n; i++ {
-		pt := path.Cubic{p0, cp1, cp2, p3}.At(float64(i) / float64(n))
-		consider(prev, pt)
-		prev = pt
-	}
 }
 
 // tangentAngle computes the forward tangent angle at point k
