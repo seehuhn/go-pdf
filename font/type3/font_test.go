@@ -7,7 +7,9 @@ import (
 	"errors"
 	"io"
 	"math"
+	"strings"
 	"testing"
+	"testing/iotest"
 
 	"seehuhn.de/go/pdf"
 	"seehuhn.de/go/pdf/graphics/content"
@@ -144,6 +146,12 @@ func TestNewInvalidGlyphs(t *testing.T) {
 	unreadable := content.NewScanner(func() (io.ReadCloser, error) {
 		return nil, errors.New("I/O error")
 	})
+	failsAfter := func(src string) content.Stream {
+		return content.NewScanner(func() (io.ReadCloser, error) {
+			r := io.MultiReader(strings.NewReader(src), iotest.ErrReader(errors.New("I/O error")))
+			return io.NopCloser(r), nil
+		})
+	}
 
 	b := builder.New(content.Glyph, nil, pdf.V2_0)
 	b.Type3ColoredGlyph(500, 0)
@@ -160,6 +168,8 @@ func TestNewInvalidGlyphs(t *testing.T) {
 		{"empty content", []*Glyph{{}, {Name: "A", Content: &content.Operators{}}}, false},
 		{"no metrics", []*Glyph{{}, {Name: "A", Content: noMetrics}}, false},
 		{"read error", []*Glyph{{}, {Name: "A", Content: unreadable}}, false},
+		{"read error after d0", []*Glyph{{}, {Name: "A", Content: failsAfter("500 0 d0\n0 0 10 10 re f\n")}}, false},
+		{"read error after d1", []*Glyph{{}, {Name: "A", Content: failsAfter("500 0 0 0 10 10 d1\n0 0 10 10 re f\n")}}, false},
 		{"no glyph 0", nil, false},
 		{"named glyph 0", []*Glyph{{Name: "A", Content: valid}}, false},
 		{"duplicate name", []*Glyph{{}, {Name: "A", Content: valid}, {Name: "A", Content: valid}}, false},

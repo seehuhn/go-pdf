@@ -26,6 +26,7 @@ import (
 	"seehuhn.de/go/pdf/font/internal/fontgeom"
 	"seehuhn.de/go/pdf/font/pdfenc"
 	"seehuhn.de/go/pdf/graphics/content"
+	"seehuhn.de/go/pdf/graphics/ink"
 )
 
 // Font represents a Type 3 font with user-defined glyph procedures.
@@ -102,13 +103,12 @@ type Glyph struct {
 	Resources *content.Resources
 }
 
-// extract iterates the glyph's content stream once and returns its
-// advance width, the rectangle its ink lies in, and any validation error.
-// res is the resource dictionary the content stream uses; nil stands for
-// resources inherited from the page.  An empty content stream is an error
-// unless isNotdef is set.  For glyphs loaded from PDF files,
-// Content may be backed by a file stream; this method ensures the stream is
-// read at most once per glyph.
+// extract returns the advance width of the glyph, the rectangle its ink lies
+// in, and any validation error.  res is the resource dictionary the content
+// stream uses; nil stands for resources inherited from the page.  An empty
+// content stream is an error unless isNotdef is set.  For glyphs loaded from
+// PDF files, Content may be backed by a file stream; this method ensures the
+// stream is read at most once per glyph.
 //
 // The rectangle of a d1 glyph is the box its d1 operator gives, which
 // confines the glyph.  For other glyphs, including d1 glyphs whose box has
@@ -116,36 +116,53 @@ type Glyph struct {
 // the graphics state it is invoked with; it is infinite where the ink has no
 // bound, and zero where there is none.
 func (g *Glyph) extract(res *content.Resources, isNotdef bool) (width float64, bbox rect.Rect, err error) {
-	m, ink, err := analyseGlyph(g.Content, res, true)
+	a, err := analyseGlyph(g.Content, res, true)
 	if err != nil {
 		return 0, rect.Rect{}, err
 	}
 	switch {
-	case ink == nil && !m.HasBBox():
+	case a.empty && !a.metrics.HasBBox():
 		return 0, rect.Rect{}, errEmpty(isNotdef)
-	case m.HasBBox():
-		return m.Width, m.BBox, nil
+	case a.metrics.HasBBox():
+		return a.metrics.Width, a.metrics.BBox, nil
 	}
-	return m.Width, ink.result(), nil
+	return a.metrics.Width, a.ink, nil
 }
 
-// analyseGlyph scans the glyph procedure proc.  It returns the metrics of
-// the leading d0 or d1 operator and the ink bounds of the operators from the
-// metrics operator onwards.  The ink bounds are nil for a nil or empty
-// procedure.  If stopAtBox is set, scanning ends at a d1 operator whose box
-// has an interior, and the ink bounds are nil.  An error is returned for a
-// procedure which does not start with a valid d0 or d1 operator and for
-// iteration errors.
-func analyseGlyph(proc content.Stream, res *content.Resources, stopAtBox bool) (m content.GlyphMetrics, ink *inkBounds, err error) {
+// analysis is the result of [analyseGlyph].
+type analysis struct {
+	metrics content.GlyphMetrics
+
+	// empty is set where no ink bounds were computed: for a nil procedure,
+	// one without operators, and a d1 glyph whose box is trusted.
+	empty bool
+
+	// ink contains all ink the procedure paints: the zero rectangle if
+	// there is none, and [infiniteRect] where the ink has no bound.
+	ink rect.Rect
+
+	// painted is set if the procedure paints something.
+	painted bool
+}
+
+// analyseGlyph reads the glyph procedure proc once, to the end.  It returns
+// the metrics of the leading d0 or d1 operator and the ink bounds of the
+// procedure.  If trustBox is set, the ink of a d1 glyph whose box has an
+// interior is not bounded, and the procedure counts as empty.  An error is
+// returned for a procedure which does not start with a valid d0 or d1
+// operator, and where proc cannot be read.
+func analyseGlyph(proc content.Stream, res *content.Resources, trustBox bool) (a analysis, err error) {
+	a.empty = true
 	if proc == nil {
-		return m, nil, nil
+		return a, nil
 	}
+	found := false
+	var b *ink.Accumulator
 	it := proc.NewIter()
 	for name, args := range it.All() {
-		if ink != nil {
-			ink.apply(name, args)
-			if ink.done() {
-				break
+		if found {
+			if b != nil {
+				b.Apply(name, args)
 			}
 			continue
 		}
@@ -153,21 +170,27 @@ func analyseGlyph(proc content.Stream, res *content.Resources, stopAtBox bool) (
 			continue
 		}
 		var ok bool
-		m, ok = content.ParseGlyphMetrics(name, args)
+		a.metrics, ok = content.ParseGlyphMetrics(name, args)
 		if !ok {
-			return m, nil, errors.New("glyph must start with a valid d0 or d1 operator")
+			return a, errors.New("glyph must start with a valid d0 or d1 operator")
 		}
-		if stopAtBox && m.HasBBox() {
-			// the remaining content has no metric significance
-			return m, nil, nil
+		found = true
+		if trustBox && a.metrics.HasBBox() {
+			// the remaining content has no metric significance, but is
+			// still read so that read errors are reported
+			continue
 		}
-		ink = newInkBounds(res)
-		ink.apply(name, args)
+		b = ink.New(content.Glyph, res, nil)
+		b.Apply(name, args)
 	}
 	if err := it.Err(); err != nil {
-		return m, nil, err
+		return a, err
 	}
-	return m, ink, nil
+	if b != nil {
+		a.empty = false
+		a.ink, a.painted = b.Result()
+	}
+	return a, nil
 }
 
 // maxReach is the distance from the origin, in text space units, beyond
@@ -202,19 +225,6 @@ func errEmpty(isNotdef bool) error {
 func (g *Glyph) Width() float64 {
 	m, _ := content.ReadGlyphMetrics(g.Content)
 	return m.Width
-}
-
-// getNumber extracts a float64 from a pdf.Object.
-func getNumber(obj pdf.Object) (float64, bool) {
-	switch v := obj.(type) {
-	case pdf.Integer:
-		return float64(v), true
-	case pdf.Real:
-		return float64(v), true
-	case pdf.Number:
-		return float64(v), true
-	}
-	return 0, false
 }
 
 var _ font.Layouter = (*instance)(nil)
