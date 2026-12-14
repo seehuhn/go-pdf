@@ -46,6 +46,10 @@ seehuhn.de/go/membudget v0.8.1-0.20261117190015-60113a228150 h1:0mSe2vUQhFIpGl7N
 seehuhn.de/go/membudget v0.8.1-0.20261117190015-60113a228150/go.mod h1:lJJaMxMXPLVp0mpSQsFsA4buBPdA5LTWFGh0n4XHudc=
 seehuhn.de/go/postscript v0.8.1-0.20261125073640-907db6f28b3f h1:tsNTQqpO7WI0lTnnrvqDIbV2+dvJx/YuFcBpHKLFU/0=
 seehuhn.de/go/postscript v0.8.1-0.20261125073640-907db6f28b3f/go.mod h1:B/p5BLIE/WQ8zZzcUhvv2S6h6Hak2dj+hLzzikyUcng=
+seehuhn.de/go/raster v0.8.1-0.20261214124918-4960897adbbb h1:2Rj+DrkcUE9vy7/3RjWNreeiQ/cma1OGjX5BuW24GOQ=
+seehuhn.de/go/raster v0.8.1-0.20261214124918-4960897adbbb/go.mod h1:EJwdOyAfWq8eU1hB2QuuXQ1uzymSGb1ohtFLLBJ3PeU=
+seehuhn.de/go/render v0.8.1-0.20261214180151-a8f33dec1d1d h1:tzOi7bZy36C9j310ri3Qma+NtarH/11Vp6fmuEWLA3g=
+seehuhn.de/go/render v0.8.1-0.20261214180151-a8f33dec1d1d/go.mod h1:3Zjj7p+KDOJC4n3J5IZV7pYjda3xghz2BC+b9j7MmGs=
 seehuhn.de/go/sfnt v0.8.1-0.20261203221308-fb285038370e h1:PZfaORc77jbR+xYnUQjFok/amWC+cMXH20f6x7xHQd4=
 seehuhn.de/go/sfnt v0.8.1-0.20261203221308-fb285038370e/go.mod h1:558bsQNmO/+Y/E+rgSYNiMIjTCYfLGv5lt64iLfh5FI=
 seehuhn.de/go/xmp v0.8.1-0.20261119155028-0e26cc451f7c h1:7g20iZ4CacvKAW4suci4guh2L4qJn7JQClRU5auwOBg=
