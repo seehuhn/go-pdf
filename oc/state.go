@@ -197,6 +197,19 @@ func (s *GroupStates) Clone() *GroupStates {
 	return &GroupStates{state: maps.Clone(s.state)}
 }
 
+// Equal reports whether two snapshots hold the same groups (by pointer), each
+// with the same state.  A nil snapshot equals an empty one.
+func (s *GroupStates) Equal(other *GroupStates) bool {
+	var a, b map[*Group]bool
+	if s != nil {
+		a = s.state
+	}
+	if other != nil {
+		b = other.state
+	}
+	return maps.Equal(a, b)
+}
+
 // intentOverlaps reports whether a group's intent matches a configuration's
 // intent. Nil config/group intents default to ["View"]. A config intent
 // containing "All" matches everything.

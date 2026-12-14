@@ -940,6 +940,42 @@ func TestGroupStatesZeroValue(t *testing.T) {
 	}
 }
 
+func TestGroupStatesEqual(t *testing.T) {
+	g1 := &Group{Name: pdf.Text("Group 1")}
+	g2 := &Group{Name: pdf.Text("Group 2")}
+
+	snap := func(states map[*Group]bool) *GroupStates {
+		s := &GroupStates{}
+		for g, on := range states {
+			s.SetState(g, on)
+		}
+		return s
+	}
+
+	cases := []struct {
+		name string
+		a, b *GroupStates
+		want bool
+	}{
+		{"nil and empty", nil, &GroupStates{}, true},
+		{"same", snap(map[*Group]bool{g1: true, g2: false}), snap(map[*Group]bool{g2: false, g1: true}), true},
+		{"state differs", snap(map[*Group]bool{g1: true}), snap(map[*Group]bool{g1: false}), false},
+		{"group differs", snap(map[*Group]bool{g1: false}), snap(map[*Group]bool{g2: false}), false},
+		{"participation differs", snap(map[*Group]bool{g1: true}), &GroupStates{}, false},
+		{"nil and non-empty", nil, snap(map[*Group]bool{g1: false}), false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := c.a.Equal(c.b); got != c.want {
+				t.Errorf("a.Equal(b) = %t, want %t", got, c.want)
+			}
+			if got := c.b.Equal(c.a); got != c.want {
+				t.Errorf("b.Equal(a) = %t, want %t", got, c.want)
+			}
+		})
+	}
+}
+
 // The zero value of ViewState is a usable, modifiable, empty state without a
 // configuration.
 func TestViewStateZeroValue(t *testing.T) {
