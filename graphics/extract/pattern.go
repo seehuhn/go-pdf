@@ -4,7 +4,6 @@
 package extract
 
 import (
-	"fmt"
 	"io"
 	"math"
 
@@ -24,9 +23,7 @@ func Pattern(c pdf.Cursor, obj pdf.Object, isDirect bool) (color.Pattern, error)
 	if err != nil {
 		return nil, err
 	} else if resolved == nil {
-		return nil, &pdf.MalformedFileError{
-			Err: fmt.Errorf("missing pattern object"),
-		}
+		return nil, pdf.Error("missing pattern object")
 	}
 
 	// extract dict (works for both Dict and Stream)
@@ -37,17 +34,13 @@ func Pattern(c pdf.Cursor, obj pdf.Object, isDirect bool) (color.Pattern, error)
 	case *pdf.Stream:
 		dict = resolved.Dict
 	default:
-		return nil, &pdf.MalformedFileError{
-			Err: fmt.Errorf("pattern must be dictionary or stream"),
-		}
+		return nil, pdf.Error("pattern must be dictionary or stream")
 	}
 
 	// read PatternType (required)
-	patternType, err := c.Integer(dict["PatternType"])
+	patternType, err := pdf.Optional(c.Integer(dict["PatternType"]))
 	if err != nil {
-		return nil, &pdf.MalformedFileError{
-			Err: fmt.Errorf("missing or invalid PatternType"),
-		}
+		return nil, err
 	}
 
 	// dispatch based on type
@@ -55,17 +48,13 @@ func Pattern(c pdf.Cursor, obj pdf.Object, isDirect bool) (color.Pattern, error)
 	case 1:
 		stream, ok := resolved.(*pdf.Stream)
 		if !ok {
-			return nil, &pdf.MalformedFileError{
-				Err: fmt.Errorf("type 1 pattern must be a stream"),
-			}
+			return nil, pdf.Error("type 1 pattern must be a stream")
 		}
 		return extractType1(c, stream)
 	case 2:
 		return extractType2(c, dict, isDirect)
 	default:
-		return nil, &pdf.MalformedFileError{
-			Err: fmt.Errorf("unsupported pattern type %d", patternType),
-		}
+		return nil, pdf.Errorf("missing or unsupported PatternType %d", patternType)
 	}
 }
 
@@ -74,9 +63,7 @@ func extractType2(c pdf.Cursor, dict pdf.Dict, isDirect bool) (*pattern.Type2, e
 	// extract required Shading
 	shadingObj := dict["Shading"]
 	if shadingObj == nil {
-		return nil, &pdf.MalformedFileError{
-			Err: fmt.Errorf("missing Shading entry in type 2 pattern"),
-		}
+		return nil, pdf.Error("missing Shading entry in type 2 pattern")
 	}
 
 	sh, err := c.Decode(shadingObj, shading.Extract)
@@ -91,8 +78,10 @@ func extractType2(c pdf.Cursor, dict pdf.Dict, isDirect bool) (*pattern.Type2, e
 
 	// extract optional Matrix
 	pat.Matrix, err = c.Matrix(dict["Matrix"])
-	if err != nil {
+	if pdf.IsMalformed(err) {
 		pat.Matrix = matrix.Identity
+	} else if err != nil {
+		return nil, err
 	}
 
 	// extract optional ExtGState
@@ -110,25 +99,23 @@ func extractType1(c pdf.Cursor, stream *pdf.Stream) (*pattern.Type1, error) {
 	dict := stream.Dict
 
 	// extract required PaintType
-	paintType, err := c.Integer(dict["PaintType"])
+	paintType, err := pdf.Optional(c.Integer(dict["PaintType"]))
 	if err != nil {
-		return nil, &pdf.MalformedFileError{
-			Err: fmt.Errorf("missing or invalid PaintType"),
-		}
+		return nil, err
 	}
 	if paintType != 1 && paintType != 2 {
-		return nil, pdf.Errorf("invalid PaintType: %d (must be 1 or 2)", paintType)
+		return nil, pdf.Errorf("missing or invalid PaintType: %d (must be 1 or 2)", paintType)
 	}
 
-	// extract required TilingType
-	tilingType, err := c.Integer(dict["TilingType"])
+	// TilingType is required, but only selects how cell spacing is adjusted
+	// to the device grid; a missing or invalid value is read as 1 (constant
+	// spacing).
+	tilingType, err := pdf.Optional(c.Integer(dict["TilingType"]))
 	if err != nil {
-		return nil, &pdf.MalformedFileError{
-			Err: fmt.Errorf("missing or invalid TilingType"),
-		}
+		return nil, err
 	}
 	if tilingType < 1 || tilingType > 3 {
-		return nil, pdf.Errorf("invalid TilingType: %d (must be 1, 2, or 3)", tilingType)
+		tilingType = 1
 	}
 
 	// BBox, XStep and YStep (all required).  Each side of the cell can stand
@@ -177,8 +164,10 @@ func extractType1(c pdf.Cursor, stream *pdf.Stream) (*pattern.Type1, error) {
 
 	// extract optional Matrix
 	pat.Matrix, err = c.Matrix(dict["Matrix"])
-	if err != nil {
+	if pdf.IsMalformed(err) {
 		pat.Matrix = matrix.Identity
+	} else if err != nil {
+		return nil, err
 	}
 
 	// extract resources (required)

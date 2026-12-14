@@ -136,6 +136,53 @@ func TestPatternNoCellSize(t *testing.T) {
 	}
 }
 
+// TestPatternTilingTypeRepair checks that a tiling pattern with no usable
+// TilingType is read, and that the pattern read survives being written and
+// read again.
+func TestPatternTilingTypeRepair(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		tilingType pdf.Object
+	}{
+		{"missing", nil},
+		{"out of range", pdf.Integer(7)},
+		{"not a number", pdf.Name("x")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, _ := memfile.NewPDFWriter(t, pdf.V2_0, nil)
+			dict := pdf.Dict{
+				"PatternType": pdf.Integer(1),
+				"PaintType":   pdf.Integer(1),
+				"BBox":        pdf.Array{pdf.Integer(0), pdf.Integer(0), pdf.Integer(8), pdf.Integer(12)},
+				"XStep":       pdf.Number(8),
+				"YStep":       pdf.Number(12),
+				"Resources":   pdf.Dict{},
+			}
+			if tc.tilingType != nil {
+				dict["TilingType"] = tc.tilingType
+			}
+			first := writeTilingPattern(t, w, dict)
+
+			w2, _ := memfile.NewPDFWriter(t, pdf.V2_0, nil)
+			rm := pdf.NewResourceManager(w2)
+			obj, err := rm.Embed(first)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := rm.Close(); err != nil {
+				t.Fatal(err)
+			}
+			second, err := Pattern(pdf.NewCursor(w2), obj, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !first.Equal(second) {
+				t.Errorf("round trip failed: read %v, then %v", first, second)
+			}
+		})
+	}
+}
+
 // writeTilingPattern writes dict as a pattern stream and reads it back.
 func writeTilingPattern(t *testing.T, w *pdf.Writer, dict pdf.Dict) *pattern.Type1 {
 	t.Helper()

@@ -1176,7 +1176,7 @@ types:
     - '2'
     - '3'
     goType: int
-    purpose: 'TilingType is a a code that controls adjustments to the spacing of tiles
+    purpose: 'TilingType is a code that controls adjustments to the spacing of tiles
 
       relative to the device pixel grid.'
   - goName: BBox

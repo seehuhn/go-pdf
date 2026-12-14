@@ -16,7 +16,7 @@ import (
 
 // Type1 represents a tiling pattern which repeats periodically in the plane.
 type Type1 struct {
-	// TilingType is a a code that controls adjustments to the spacing of tiles
+	// TilingType is a code that controls adjustments to the spacing of tiles
 	// relative to the device pixel grid.
 	TilingType int
 
