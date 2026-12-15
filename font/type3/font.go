@@ -103,30 +103,28 @@ type Glyph struct {
 	Resources *content.Resources
 }
 
-// extract returns the advance width of the glyph, the rectangle its ink lies
-// in, and any validation error.  res is the resource dictionary the content
-// stream uses; nil stands for resources inherited from the page.  An empty
-// content stream is an error unless isNotdef is set.  For glyphs loaded from
-// PDF files, Content may be backed by a file stream; this method ensures the
-// stream is read at most once per glyph.
+// extract analyses the glyph for use in a font.  res is the resource
+// dictionary the content stream uses; nil stands for resources inherited from
+// the page.  An empty content stream is an error unless isNotdef is set.  For
+// glyphs loaded from PDF files, Content may be backed by a file stream; this
+// method ensures the stream is read at most once per glyph.
 //
-// The rectangle of a d1 glyph is the box its d1 operator gives, which
-// confines the glyph.  For other glyphs, including d1 glyphs whose box has
-// no interior, it contains all ink the content stream can paint, whatever
-// the graphics state it is invoked with; it is infinite where the ink has no
-// bound, and zero where there is none.
-func (g *Glyph) extract(res *content.Resources, isNotdef bool) (width float64, bbox rect.Rect, err error) {
+// The ink of a d1 glyph is the box its d1 operator gives, which confines the
+// glyph.  For other glyphs, including d1 glyphs whose box has no interior, it
+// contains everything the content stream can paint, whatever the graphics
+// state it is invoked with.
+func (g *Glyph) extract(res *content.Resources, isNotdef bool) (analysis, error) {
 	a, err := analyseGlyph(g.Content, res, true)
 	if err != nil {
-		return 0, rect.Rect{}, err
+		return analysis{}, err
 	}
 	switch {
-	case a.empty && !a.metrics.HasBBox():
-		return 0, rect.Rect{}, errEmpty(isNotdef)
 	case a.metrics.HasBBox():
-		return a.metrics.Width, a.metrics.BBox, nil
+		a.ink, a.painted = a.metrics.BBox, true
+	case a.empty:
+		return analysis{}, errEmpty(isNotdef)
 	}
-	return a.metrics.Width, a.ink, nil
+	return a, nil
 }
 
 // analysis is the result of [analyseGlyph].
@@ -137,11 +135,10 @@ type analysis struct {
 	// one without operators, and a d1 glyph whose box is trusted.
 	empty bool
 
-	// ink contains all ink the procedure paints: the zero rectangle if
-	// there is none, and [infiniteRect] where the ink has no bound.
-	ink rect.Rect
-
-	// painted is set if the procedure paints something.
+	// ink, thin and painted are the ink bounds of the procedure, as for
+	// [ink.Bounds].
+	ink     rect.Rect
+	thin    float64
 	painted bool
 }
 
@@ -188,7 +185,7 @@ func analyseGlyph(proc content.Stream, res *content.Resources, trustBox bool) (a
 	}
 	if b != nil {
 		a.empty = false
-		a.ink, a.painted = b.Result()
+		a.ink, a.thin, a.painted = b.Result()
 	}
 	return a, nil
 }
@@ -209,6 +206,23 @@ func withinReach(r rect.Rect) bool {
 		}
 	}
 	return true
+}
+
+// textSpaceExtent returns the extent of a glyph which paints inside the glyph
+// space rectangle r.  The zero rectangle stands for a blank glyph, so a dot
+// at the origin gives the smallest rectangle which differs from it.
+func textSpaceExtent(r rect.Rect, fontMatrix matrix.Matrix) rect.Rect {
+	if isInfinite(r) {
+		return infiniteRect
+	}
+	ext := r.Transform(fontMatrix)
+	switch {
+	case !withinReach(ext):
+		return infiniteRect
+	case ext.IsZero():
+		return rect.Rect{URx: math.SmallestNonzeroFloat64}
+	}
+	return ext
 }
 
 // errEmpty returns the error for a glyph without any operators.
@@ -260,7 +274,10 @@ type instance struct {
 // It is infinite where the ink has no bound, for example for a shading
 // painted without a clipping path, or a stroke whose line width the glyph
 // does not set.  An extent which reaches far beyond the glyph's em square
-// is infinite, too, since no layout can make use of it.
+// is infinite, too, since no layout can make use of it.  A stroke with a line
+// width of zero, which is as thin as the output device can paint it, is
+// included in the extent as a line of no width, and the ZeroWidthReach field
+// of the geometry gives how far its ink can reach beyond that.
 func (f *Font) New() (font.Layouter, error) {
 	if len(f.Glyphs) == 0 || f.Glyphs[0].Name != "" {
 		return nil, errors.New("invalid glyph 0")
@@ -270,7 +287,8 @@ func (f *Font) New() (font.Layouter, error) {
 	// from the cached values; this avoids re-iterating Content streams
 	// that may be backed by file streams.
 	rawWidths := make([]float64, len(f.Glyphs))
-	rawBBoxes := make([]rect.Rect, len(f.Glyphs))
+	ee := make([]rect.Rect, len(f.Glyphs)) // text space
+	thin := 0.0
 	charProcs := make(map[pdf.Name]*dict.CharProc, len(f.Glyphs))
 	for i, g := range f.Glyphs {
 		if i > 0 {
@@ -291,12 +309,17 @@ func (f *Font) New() (font.Layouter, error) {
 		if res == nil {
 			res = f.Resources
 		}
-		w, bbox, err := g.extract(res, i == 0)
+		a, err := g.extract(res, i == 0)
 		if err != nil {
 			return nil, fmt.Errorf("glyph %d (%q): %w", i, g.Name, err)
 		}
-		rawWidths[i] = w
-		rawBBoxes[i] = bbox
+		rawWidths[i] = a.metrics.Width
+		if a.painted {
+			ee[i] = textSpaceExtent(a.ink, f.FontMatrix)
+			if !isInfinite(ee[i]) {
+				thin = max(thin, a.thin)
+			}
+		}
 	}
 
 	cmap := make(map[rune]glyph.ID)
@@ -309,19 +332,8 @@ func (f *Font) New() (font.Layouter, error) {
 
 	qv := f.FontMatrix[3]
 	qh := f.FontMatrix[0]
-	ee := make([]rect.Rect, len(f.Glyphs))
 	ww := make([]float64, len(f.Glyphs))
 	for i := range f.Glyphs {
-		// transform bounding box from glyph space to text space
-		switch bbox := rawBBoxes[i]; {
-		case isInfinite(bbox):
-			ee[i] = infiniteRect
-		case !bbox.IsZero():
-			ee[i] = bbox.Transform(f.FontMatrix)
-			if !withinReach(ee[i]) {
-				ee[i] = infiniteRect
-			}
-		}
 		ww[i] = rawWidths[i] * qh
 	}
 	// the font need not set the cap height and x-height, so fall back to
@@ -351,6 +363,7 @@ func (f *Font) New() (font.Layouter, error) {
 		UnderlinePosition:  pdf.Round(f.UnderlinePosition*qv, 6),
 		UnderlineThickness: pdf.Round(f.UnderlineThickness*qv, 6),
 		GlyphExtents:       ee,
+		ZeroWidthReach:     thin,
 		Widths:             ww,
 	}
 	fontgeom.FillHeights(geom)

@@ -125,7 +125,10 @@
 // viewer substitutes for a font which is not embedded are taken to extend
 // at most half an em to the left of and below the glyph origin, and one and
 // a half em to the right and above, scaled horizontally for glyphs wider
-// than one em.
+// than one em.  A line of width zero, which a viewer draws as thin as it can,
+// is taken to reach half a unit of default user space beyond its path.  The
+// tip of a miter join of such a line can reach further, by a distance which
+// depends on the resolution of the viewer.
 //
 // Text held at document level is copied unchanged: outlines, the document
 // information dictionary, XMP metadata, embedded files, JavaScript, named

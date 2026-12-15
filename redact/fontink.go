@@ -30,14 +30,29 @@ import (
 	"seehuhn.de/go/pdf/internal/stdmtx"
 )
 
-// An inkFunc returns a rectangle in text space which contains the ink of the
-// glyph a CID selects.  The rectangle is zero for a glyph which paints
-// nothing, and not finite where the ink has no bound.  The function charges
-// the work of an analysis to the work budget with charge, and returns
-// [ErrTooComplex] if the budget is used up.
-type inkFunc func(c cid.CID, charge func(int64) error) (georect.Rect, error)
+// A glyphInk is a rectangle in text space which contains the ink of a glyph.
+// The rectangle is zero for a glyph which paints nothing, and not finite
+// where the ink has no bound.
+type glyphInk struct {
+	georect.Rect
 
-// A plainInk is an inkFunc which needs no work accounting.
+	// zeroWidth is set where the glyph strokes lines of width zero.  The
+	// rectangle contains these as lines of no width, and their ink is taken
+	// to reach beyond it by [zeroWidthReach].
+	zeroWidth bool
+
+	// box is the bounding box a Type 3 glyph declares, in text space.  It is
+	// zero if there is none.  The ink can lie outside the box.
+	box georect.Rect
+}
+
+// An inkFunc returns the ink of the glyph a CID selects.  The function
+// charges the work of an analysis to the work budget with charge, and returns
+// [ErrTooComplex] if the budget is used up.
+type inkFunc func(c cid.CID, charge func(int64) error) (glyphInk, error)
+
+// A plainInk returns the ink of the glyph a CID selects, for fonts whose
+// glyphs do not stroke lines, without work accounting.
 type plainInk func(c cid.CID) georect.Rect
 
 // lookupInk adapts a plainInk to an inkFunc.
@@ -45,15 +60,15 @@ func lookupInk(f plainInk) inkFunc {
 	if f == nil {
 		return nil
 	}
-	return func(c cid.CID, _ func(int64) error) (georect.Rect, error) {
-		return f(c), nil
+	return func(c cid.CID, _ func(int64) error) (glyphInk, error) {
+		return glyphInk{Rect: f(c)}, nil
 	}
 }
 
 // unboundedInk is the inkFunc of a font whose embedded program cannot be
 // analysed: every glyph has ink without a bound.
-func unboundedInk(cid.CID, func(int64) error) (georect.Rect, error) {
-	return infiniteRect, nil
+func unboundedInk(cid.CID, func(int64) error) (glyphInk, error) {
+	return glyphInk{Rect: infiniteRect}, nil
 }
 
 // orUnbounded returns f, or unboundedInk if f is nil.
@@ -69,11 +84,11 @@ func orUnbounded(f inkFunc) inkFunc {
 // the number of units of work for a glyph, in proportion to the size of its
 // outline.
 func chargedInk(cost func(cid.CID) int64, f plainInk) inkFunc {
-	return func(c cid.CID, charge func(int64) error) (georect.Rect, error) {
+	return func(c cid.CID, charge func(int64) error) (glyphInk, error) {
 		if err := charge(cost(c)); err != nil {
-			return georect.Rect{}, err
+			return glyphInk{}, err
 		}
-		return f(c), nil
+		return glyphInk{Rect: f(c)}, nil
 	}
 }
 
@@ -284,13 +299,13 @@ func sfntInk(sf *sfnt.Font, toGID func(cid.CID) sglyph.ID) inkFunc {
 	}
 	if o, ok := sf.Outlines.(*glyf.Outlines); ok {
 		gi := &glyfInkBoxes{glyphs: o.Glyphs, boxes: map[sglyph.ID]georect.Rect{}}
-		return func(c cid.CID, charge func(int64) error) (georect.Rect, error) {
+		return func(c cid.CID, charge func(int64) error) (glyphInk, error) {
 			b, err := gi.box(gidOf(c), charge)
 			if err != nil {
-				return georect.Rect{}, err
+				return glyphInk{}, err
 			}
 			b.Scale(1 / upem)
-			return b, nil
+			return glyphInk{Rect: b}, nil
 		}
 	}
 	cost := func(c cid.CID) int64 {
@@ -439,39 +454,44 @@ func pointRect(x, y float64) georect.Rect {
 	return r
 }
 
-// type3Ink returns the ink bounds of the glyphs of a Type 3 font.  The
-// bounds of a glyph contain the box of its d1 operator and the ink of its
-// glyph procedure, mapped to text space.  The box is not trusted to confine
-// the ink.  The work for analysing a glyph procedure is proportional to its
+// type3Ink returns the ink bounds of the glyphs of a Type 3 font, together
+// with the boxes of their d1 operators.  A box is not trusted to confine the
+// ink.  The work for analysing a glyph procedure is proportional to its
 // decoded length and is charged to the work budget.
 func type3Ink(fi *dict.FontInfoType3) inkFunc {
-	return func(c cid.CID, charge func(int64) error) (georect.Rect, error) {
+	return func(c cid.CID, charge func(int64) error) (glyphInk, error) {
 		if c == 0 || c > 256 {
-			return georect.Rect{}, nil
+			return glyphInk{}, nil
 		}
 		name, ok := fi.Encoding(byte(c - 1))
 		if !ok {
-			return georect.Rect{}, nil
+			return glyphInk{}, nil
 		}
 		cp := fi.CharProcs[pdf.Name(name)]
 		if cp == nil {
-			return georect.Rect{}, nil
+			return glyphInk{}, nil
 		}
 		if err := chargeStream(cp.Content, charge); err != nil {
-			return georect.Rect{}, err
+			return glyphInk{}, err
 		}
 		res := cp.Resources
 		if res == nil {
 			res = fi.Resources
 		}
-		b := type3.GlyphPaintBounds(cp.Content, res)
-		if !b.IsFinite() {
-			return infiniteRect, nil
+		box, b, thin, painted := type3.GlyphPaintBounds(cp.Content, res)
+		if !b.IsFinite() || !box.IsFinite() {
+			return glyphInk{Rect: infiniteRect}, nil
 		}
+		box = box.Transform(fi.FontMatrix)
+		if !painted {
+			return glyphInk{box: box}, nil
+		}
+		b = b.Transform(fi.FontMatrix)
 		if b.IsZero() {
-			return b, nil
+			// a dot at the origin
+			b = pointRect(0, 0)
 		}
-		return b.Transform(fi.FontMatrix), nil
+		return glyphInk{Rect: b, zeroWidth: thin > 0, box: box}, nil
 	}
 }
 

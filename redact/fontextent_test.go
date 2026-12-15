@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -24,9 +25,11 @@ import (
 	"seehuhn.de/go/pdf/font/dict"
 	"seehuhn.de/go/pdf/font/glyphdata"
 	"seehuhn.de/go/pdf/font/opentype"
+	"seehuhn.de/go/pdf/font/standard"
 	"seehuhn.de/go/pdf/font/truetype"
 	"seehuhn.de/go/pdf/font/type1"
 	"seehuhn.de/go/pdf/font/type3"
+	"seehuhn.de/go/pdf/graphics"
 	"seehuhn.de/go/pdf/graphics/content"
 	"seehuhn.de/go/pdf/graphics/content/builder"
 	"seehuhn.de/go/pdf/graphics/extract"
@@ -244,19 +247,196 @@ func TestType3InkOutsideBox(t *testing.T) {
 	}
 }
 
+// TestType3ZeroWidthStroke checks that a Type 3 glyph which strokes a line of
+// zero width is removed by a region which only the width of the painted line
+// reaches, and that the glyph is kept where the region is further away.
+func TestType3ZeroWidthStroke(t *testing.T) {
+	stroke := func(name string, draw func(b *builder.Builder)) *type3.Glyph {
+		t.Helper()
+		b := builder.New(content.Glyph, nil, pdf.V2_0)
+		b.Type3ColoredGlyph(500, 0)
+		b.SetLineWidth(0)
+		draw(b)
+		b.Stroke()
+		stream, err := b.Harvest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &type3.Glyph{Name: name, Content: stream}
+	}
+	F := &type3.Font{
+		Glyphs: []*type3.Glyph{
+			{},
+			stroke("A", func(b *builder.Builder) {
+				b.MoveTo(0, 1000)
+				b.LineTo(500, 1000)
+			}),
+			// the miter limit is inherited
+			stroke("B", func(b *builder.Builder) { b.Rectangle(0, 500, 500, 500) }),
+			stroke("C", func(b *builder.Builder) {
+				b.SetLineCap(graphics.LineCapRound)
+				b.MoveTo(0, 0)
+				b.LineTo(0, 0)
+			}),
+			// a curve with a join, where the miter limit is inherited
+			stroke("D", func(b *builder.Builder) {
+				b.MoveTo(0, 700)
+				b.CurveTo(0, 1100, 500, 1100, 500, 700)
+				b.ClosePath()
+			}),
+		},
+		FontMatrix: matrix.Matrix{0.001, 0, 0, 0.001, 0, 0},
+	}
+	inst, err := F.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The glyphs are shown with size 10.  The line of A, the upper edge of
+	// B and the top of D are 10 units above the baseline, and C is a dot on
+	// the baseline.
+	cases := []struct {
+		name, text string
+		y          float64 // the baseline
+		region     pdf.Array
+		want       string
+	}{
+		{"line hit", "A", 99.8, rect(51, 110, 54, 115), ""},
+		{"line missed", "A", 98, rect(51, 110, 54, 115), "A"},
+		{"joins hit", "B", 99.8, rect(51, 110, 54, 115), ""},
+		{"joins missed", "B", 98, rect(51, 110, 54, 115), "B"},
+		{"dot hit", "C", 100.2, rect(48, 95, 52, 100), ""},
+		{"dot missed", "C", 102, rect(48, 95, 52, 100), "C"},
+		{"curve hit", "D", 99.8, rect(51, 110, 54, 115), ""},
+		{"curve missed", "D", 98, rect(51, 110, 54, 115), "D"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			data := fmt.Sprintf("BT /T3 10 Tf 50 %g Td %s Tj ET", c.y, hexShow(t, inst, c.text))
+			o := &srcOpts{fonts: map[pdf.Name]font.Instance{"T3": inst}}
+			in := textSourceOpt(t, data, o, pdf.Dict{"Rect": c.region})
+			got := glyphString(pageGlyphs(t, writeAndRead(t, in, nil, "")))
+			if got != c.want {
+				t.Errorf("got text %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestType3StrokingMode checks that the line width of the page does not widen
+// the glyphs of a Type 3 font in the stroking text rendering modes.
+func TestType3StrokingMode(t *testing.T) {
+	b := builder.New(content.Glyph, nil, pdf.V2_0)
+	b.Type3ColoredGlyph(500, 0)
+	b.Rectangle(0, 0, 500, 1000)
+	b.Fill()
+	stream, err := b.Harvest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	F := &type3.Font{
+		Glyphs:     []*type3.Glyph{{}, {Name: "A", Content: stream}},
+		FontMatrix: matrix.Matrix{0.001, 0, 0, 0.001, 0, 0},
+	}
+	inst, err := F.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// the ink of the glyph ends 10 units above the baseline
+	cases := []struct {
+		name   string
+		region pdf.Array
+		want   string
+	}{
+		{"on the ink", rect(51, 109, 54, 115), ""},
+		{"above the ink", rect(51, 111, 54, 115), "A"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			data := fmt.Sprintf("4 w BT /T3 10 Tf 1 Tr 50 100 Td %s Tj ET", hexShow(t, inst, "A"))
+			o := &srcOpts{fonts: map[pdf.Name]font.Instance{"T3": inst}}
+			in := textSourceOpt(t, data, o, pdf.Dict{"Rect": c.region})
+			got := glyphString(pageGlyphs(t, writeAndRead(t, in, nil, "")))
+			if got != c.want {
+				t.Errorf("got text %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestInkReachNeighbours checks that a region over the advance box of one glyph
+// keeps the glyphs on either side, where strokes widen the ink of the glyphs
+// but the ink stays inside the advance boxes.
+func TestInkReachNeighbours(t *testing.T) {
+	makeHairline := func(d1 bool) font.Layouter {
+		t.Helper()
+		b := builder.New(content.Glyph, nil, pdf.V2_0)
+		if d1 {
+			// the box fills the advance width
+			b.Type3UncoloredGlyph(500, 0, 0, 0, 500, 700)
+		} else {
+			b.Type3ColoredGlyph(500, 0)
+		}
+		b.SetLineWidth(0)
+		b.MoveTo(150, 0)
+		b.LineTo(350, 700)
+		b.Stroke()
+		stream, err := b.Harvest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		F := &type3.Font{
+			Glyphs:     []*type3.Glyph{{}, {Name: "A", Content: stream}},
+			FontMatrix: matrix.Matrix{0.001, 0, 0, 0.001, 0, 0},
+		}
+		inst, err := F.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return inst
+	}
+	courier, err := standard.Courier.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name, setup, text string
+		font              font.Layouter
+		region            pdf.Array // the advance box of the third glyph
+	}{
+		{"zero-width stroke", "", "AAAAA", makeHairline(false), rect(60, 98, 65, 110)},
+		{"zero-width stroke, d1 box", "", "AAAAA", makeHairline(true), rect(60, 98, 65, 110)},
+		{"stroked text", "0.2 w 1 j 1 Tr", "IIIII", courier, rect(62, 98, 68, 110)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			data := fmt.Sprintf("BT /F 10 Tf %s 50 100 Td %s Tj ET", c.setup, hexShow(t, c.font, c.text))
+			o := &srcOpts{fonts: map[pdf.Name]font.Instance{"F": c.font}}
+			in := textSourceOpt(t, data, o, pdf.Dict{"Rect": c.region})
+			got := glyphString(pageGlyphs(t, writeAndRead(t, in, nil, "")))
+			if want := c.text[1:]; got != want {
+				t.Errorf("got text %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // boxOf returns the bounding rectangle of the box of a glyph.
 func boxOf(t testing.TB, g *glyphBoxes, c font.Code) (georect.Rect, bool) {
 	t.Helper()
-	pts, ok, err := g.points(&c, noCharge)
+	p, ok, err := g.points(&c, noCharge)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !ok {
 		return georect.Rect{}, false
 	}
-	r := georect.Rect{LLx: pts[0].X, LLy: pts[0].Y, URx: pts[0].X, URy: pts[0].Y}
-	for _, p := range pts {
-		r.Add(p.X, p.Y)
+	q := p.fixed[0]
+	r := georect.Rect{LLx: q.X, LLy: q.Y, URx: q.X, URy: q.Y}
+	for _, q := range slices.Concat(p.fixed, p.ink) {
+		r.Add(q.X, q.Y)
 	}
 	return r, true
 }
@@ -583,7 +763,7 @@ func TestGlyphBoxesNoExtent(t *testing.T) {
 		if !ok {
 			t.Fatal("glyph has no bound")
 		}
-		if !got.Covers(ink) {
+		if !got.Covers(ink.Rect) {
 			t.Errorf("box %v does not cover the ink %v", got, ink)
 		}
 		if got.LLx > 0 || got.URx < c.Width || got.LLy > 0 || got.URy < 0 {
@@ -742,7 +922,7 @@ func TestGlyphBoxesNotdef(t *testing.T) {
 		t.Fatalf("implausible ink %v for H", ink)
 	}
 	got, ok := boxOf(t, g, font.Code{CID: 0xFFF0, Notdef: h.CID})
-	if !ok || !got.Covers(ink) {
+	if !ok || !got.Covers(ink.Rect) {
 		t.Errorf("box %v does not cover the ink %v of the notdef glyph", got, ink)
 	}
 }

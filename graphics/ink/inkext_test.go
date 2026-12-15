@@ -16,6 +16,7 @@ import (
 
 	"seehuhn.de/go/pdf"
 	"seehuhn.de/go/pdf/font"
+	"seehuhn.de/go/pdf/font/type3"
 	"seehuhn.de/go/pdf/function"
 	"seehuhn.de/go/pdf/graphics"
 	"seehuhn.de/go/pdf/graphics/color"
@@ -64,7 +65,7 @@ func inheritedLine(width float64, lineCap graphics.LineCapStyle) *graphics.State
 
 func TestBoundsPatternCell(t *testing.T) {
 	stm := stream("2 3 5 7 re f\n")
-	r, painted := ink.Bounds(stm, content.PatternColored, &content.Resources{}, nil)
+	r, _, painted := ink.Bounds(stm, content.PatternColored, &content.Resources{}, nil)
 	if !painted {
 		t.Fatal("cell not painted")
 	}
@@ -72,11 +73,52 @@ func TestBoundsPatternCell(t *testing.T) {
 }
 
 func TestBoundsNothing(t *testing.T) {
-	for _, src := range []string{"", "q 0 0 1 1 re W n Q\n", "1 0 0 rg\n"} {
-		r, painted := ink.Bounds(stream(src), content.PatternColored, &content.Resources{}, nil)
-		if painted || !r.IsZero() {
-			t.Errorf("%q: got %v, %t; want nothing", src, r, painted)
+	for _, src := range []string{"", "q 0 0 1 1 re W n Q\n", "1 0 0 rg\n", "0 w 0 0 m S\n"} {
+		r, thin, painted := ink.Bounds(stream(src), content.PatternColored, &content.Resources{}, nil)
+		if painted || thin != 0 || !r.IsZero() {
+			t.Errorf("%q: got %v, %g, %t; want nothing", src, r, thin, painted)
 		}
+	}
+}
+
+// TestBoundsUnboundedThin checks that no reach is given for strokes of zero
+// width where the ink has no bound.
+func TestBoundsUnboundedThin(t *testing.T) {
+	const line = "0 0 m 10 0 l 0 1 l S\n"
+	for _, src := range []string{line + "/Sh1 sh\n", "/Sh1 sh\n" + line} {
+		r, thin, painted := ink.Bounds(stream(src), content.PatternColored, shadingRes(), inheritedLine(0, graphics.LineCapButt))
+		if !painted || !isInfinite(r) || thin != 0 {
+			t.Errorf("%q: got %v, %g, %t; want infinite bounds and no reach", src, r, thin, painted)
+		}
+	}
+}
+
+// TestBoundsOrigin checks that ink which is a point at the origin is
+// not left out of the bound.
+func TestBoundsOrigin(t *testing.T) {
+	mesh := &content.Resources{Shading: map[pdf.Name]graphics.Shading{
+		"Sh1": &shading.Type4{
+			ColorSpace: color.SpaceDeviceGray,
+			Vertices:   []shading.Type4Vertex{{X: 0, Y: 0}, {X: 10, Y: 5}, {X: 5, Y: 10}},
+		},
+	}}
+	for _, tc := range []struct {
+		name string
+		src  string
+		res  *content.Resources
+		want rect.Rect
+	}{
+		{"mesh vertex", "/Sh1 sh\n", mesh, rect.Rect{URx: 10, URy: 10}},
+		{"dot before fill", "0 0 m 0 0 l S 5 5 1 1 re f\n", &content.Resources{}, rect.Rect{URx: 6, URy: 6}},
+		{"dot after fill", "5 5 1 1 re f 0 0 m 0 0 l S\n", &content.Resources{}, rect.Rect{URx: 6, URy: 6}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _, painted := ink.Bounds(stream(tc.src), content.PatternColored, tc.res, inheritedLine(0, graphics.LineCapRound))
+			if !painted {
+				t.Fatal("not painted")
+			}
+			checkRect(t, r, tc.want)
+		})
 	}
 }
 
@@ -84,19 +126,19 @@ func TestBoundsInheritedStroke(t *testing.T) {
 	stm := stream("0 0 m 10 0 l S\n")
 	res := &content.Resources{}
 
-	r, painted := ink.Bounds(stm, content.PatternColored, res, nil)
+	r, _, painted := ink.Bounds(stm, content.PatternColored, res, nil)
 	if !painted || !isInfinite(r) {
 		t.Errorf("unknown parameters: got %v, %t; want infinite", r, painted)
 	}
 
 	// a butt cap adds nothing along the line
-	r, painted = ink.Bounds(stm, content.PatternColored, res, inheritedLine(4, graphics.LineCapButt))
+	r, _, painted = ink.Bounds(stm, content.PatternColored, res, inheritedLine(4, graphics.LineCapButt))
 	if !painted {
 		t.Fatal("not painted")
 	}
 	checkRect(t, r, rect.Rect{LLx: 0, LLy: -2, URx: 10, URy: 2})
 
-	r, _ = ink.Bounds(stm, content.PatternColored, res, inheritedLine(4, graphics.LineCapSquare))
+	r, _, _ = ink.Bounds(stm, content.PatternColored, res, inheritedLine(4, graphics.LineCapSquare))
 	checkRect(t, r, rect.Rect{LLx: -2, LLy: -2, URx: 12, URy: 2})
 }
 
@@ -105,11 +147,231 @@ func TestBoundsInheritedMiter(t *testing.T) {
 	res := &content.Resources{}
 	gs := inheritedLine(2, graphics.LineCapButt)
 	gs.MiterLimit = 100
-	narrow, _ := ink.Bounds(stm, content.PatternColored, res, gs)
+	narrow, _, _ := ink.Bounds(stm, content.PatternColored, res, gs)
 	gs.MiterLimit = 1
-	bevel, _ := ink.Bounds(stm, content.PatternColored, res, gs)
+	bevel, _, _ := ink.Bounds(stm, content.PatternColored, res, gs)
 	if bevel.URx >= narrow.URx {
 		t.Errorf("miter limit ignored: %v, %v", narrow, bevel)
+	}
+}
+
+// TestBoundsThin checks how far a stroke of zero width is said to reach
+// beyond the rectangle, as a multiple of the width it is painted with.
+func TestBoundsThin(t *testing.T) {
+	F := squarefont.All[0].MakeFont()
+	code, ok := F.Encode(F.Layout(nil, 10, "A").Seq[0].GID, "A")
+	if !ok {
+		t.Fatal("cannot encode A")
+	}
+	showA := fmt.Sprintf("BT 1 Tr <%x> Tj ET\n", F.Codec().AppendCode(nil, code))
+	withFont := inheritedLine(0, graphics.LineCapButt)
+	withFont.TextFont = F
+	withFont.TextFontSize = 10
+	withFont.Set |= graphics.StateTextFont
+
+	const corner = "0 0 m 10 0 l 0 1 l S\n"
+	for _, tc := range []struct {
+		name      string
+		src       string
+		inherited *graphics.State
+		want      float64
+	}{
+		{"fill", "0 0 m 10 0 l 0 1 l f\n", inheritedLine(0, graphics.LineCapButt), 0},
+		{"positive width", corner, inheritedLine(2, graphics.LineCapButt), 0},
+		{"no segment", "0 0 m S\n", inheritedLine(0, graphics.LineCapButt), 0},
+		{"miter join", corner, inheritedLine(0, graphics.LineCapButt), 5},
+		{"miter limit of the stream", "3 M " + corner, inheritedLine(0, graphics.LineCapButt), 1.5},
+		{"largest of several", "q 12 M " + corner + "Q 1 j " + corner, inheritedLine(0, graphics.LineCapButt), 6},
+		{"empty clip", "q 0 0 1 1 re W n 5 5 1 1 re W n " + corner + "Q 0 0 1 1 re f\n",
+			inheritedLine(0, graphics.LineCapButt), 0},
+		{"round join", "1 j " + corner, inheritedLine(0, graphics.LineCapButt), 0.5},
+		{"square cap", "1 j " + corner, inheritedLine(0, graphics.LineCapSquare), math.Sqrt2 / 2},
+		{"miter limit not known", "0 w " + corner, nil, math.Inf(1)},
+		{"single line", "0 0 m 10 0 l S\n", inheritedLine(0, graphics.LineCapButt), 0.5},
+		{"separate lines", "0 0 m 10 0 l 0 5 m 10 5 l S\n", inheritedLine(0, graphics.LineCapButt), 0.5},
+		{"single line, parameters not known", "0 w 0 0 m 10 0 l S\n", nil, math.Sqrt2 / 2},
+		{"closed line", "0 0 m 10 0 l s\n", inheritedLine(0, graphics.LineCapButt), 5},
+		{"rectangle", "0 0 10 5 re S\n", inheritedLine(0, graphics.LineCapButt), 5},
+		{"curve", "0 0 m 10 0 10 0 10 10 c S\n", inheritedLine(0, graphics.LineCapButt), 5},
+		{"stroked text", showA, withFont, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, thin, _ := ink.Bounds(stream(tc.src), content.PatternColored, &content.Resources{}, tc.inherited)
+			if !(math.Abs(thin-tc.want) <= eps || thin == tc.want) {
+				t.Errorf("got %g, want %g", thin, tc.want)
+			}
+		})
+	}
+}
+
+// TestBoundsThinCurve checks that curves stroked with zero width are bounded
+// where the miter limit is not known.
+func TestBoundsThinCurve(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		src  string
+		want rect.Rect
+	}{
+		{"closed curve", "0 w 0 0 m 0 40 30 40 30 0 c h S\n", rect.Rect{URx: 30, URy: 30}},
+		{"curve which turns back", "0 w 0 0 m 60 40 -10 40 50 0 c S\n", rect.Rect{URx: 50, URy: 30}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, thin, painted := ink.Bounds(stream(tc.src), content.PatternColored, &content.Resources{}, nil)
+			if !painted {
+				t.Fatal("not painted")
+			}
+			checkRect(t, r, tc.want)
+			if !math.IsInf(thin, 1) {
+				t.Errorf("got reach %g, want infinity", thin)
+			}
+		})
+	}
+}
+
+// TestBoundsThinClip checks that strokes of zero width whose path lies just
+// outside the clipping path, but whose ink reaches into it, are covered by
+// the rectangle grown by the reach of the strokes.
+func TestBoundsThinClip(t *testing.T) {
+	// the pen is an ellipse, as for a device whose pixels are not square in
+	// the coordinate space of the stream
+	const width, height = 0.5, 2.0
+
+	for _, tc := range []struct {
+		name string
+		src  string
+		want rect.Rect // the ink of the strokes and fills
+	}{
+		{"above", "0 0 10 10 re W n 2 10.1 m 8 10.1 l S\n",
+			rect.Rect{LLx: 2, LLy: 9.1, URx: 8, URy: 10}},
+		{"left", "0 0 10 10 re W n -0.1 2 m -0.1 8 l S\n",
+			rect.Rect{LLx: 0, LLy: 2, URx: 0.15, URy: 8}},
+		{"corner", "0 0 10 10 re W n 1 j 12 10.1 m 10.1 10.1 l 10.1 12 l S\n",
+			rect.Rect{LLx: 9.9, LLy: 9.5, URx: 10, URy: 10}},
+		{"corner at the origin, then fill", "q 0 0 10 10 re W n -5 -0.1 m 0 -0.1 l S Q 5 5 1 1 re f\n",
+			rect.Rect{LLx: 0, LLy: 0, URx: 6, URy: 6}},
+		{"fill, then corner at the origin", "5 5 1 1 re f 0 0 10 10 re W n -5 -0.1 m 0 -0.1 l S\n",
+			rect.Rect{LLx: 0, LLy: 0, URx: 6, URy: 6}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, thin, painted := ink.Bounds(stream(tc.src), content.PatternColored, &content.Resources{}, inheritedLine(0, graphics.LineCapButt))
+			if !painted {
+				t.Fatal("not painted")
+			}
+			g := rect.Rect{
+				LLx: r.LLx - thin*width, LLy: r.LLy - thin*height,
+				URx: r.URx + thin*width, URy: r.URy + thin*height,
+			}
+			if !g.Grow(eps).Covers(tc.want) {
+				t.Errorf("%v grown to %v does not cover %v", r, g, tc.want)
+			}
+		})
+	}
+}
+
+// TestBoundsThinType3 checks the bounds of text in a Type 3 font whose glyphs
+// stroke lines of zero width.
+func TestBoundsThinType3(t *testing.T) {
+	makeFont := func(draw func(b *builder.Builder)) font.Layouter {
+		t.Helper()
+		b := builder.New(content.Glyph, nil, pdf.V2_0)
+		b.Type3ColoredGlyph(500, 0)
+		draw(b)
+		stm, err := b.Harvest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		F := &type3.Font{
+			Glyphs:     []*type3.Glyph{{}, {Name: "A", Content: stm}},
+			Resources:  b.Resources,
+			FontMatrix: matrix.Matrix{0.001, 0, 0, 0.001, 0, 0},
+		}
+		inst, err := F.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return inst
+	}
+	stroke := func(x0, y0, x1, y1 float64) func(b *builder.Builder) {
+		return func(b *builder.Builder) {
+			b.SetLineWidth(0)
+			b.SetLineCap(graphics.LineCapRound)
+			b.MoveTo(x0, y0)
+			b.LineTo(x1, y1)
+			b.Stroke()
+		}
+	}
+	// showMode draws text of size 10 at the origin
+	showMode := func(F font.Layouter, mode graphics.TextRenderingMode) func(b *builder.Builder) {
+		return func(b *builder.Builder) {
+			b.TextBegin()
+			b.TextSetFont(F, 10)
+			b.TextSetCharacterSpacing(0)
+			b.TextSetWordSpacing(0)
+			b.TextSetHorizontalScaling(1)
+			b.TextSetRise(0)
+			b.TextSetRenderingMode(mode)
+			b.TextShow("A")
+			b.TextEnd()
+		}
+	}
+	show := func(F font.Layouter) func(b *builder.Builder) {
+		return showMode(F, graphics.TextRenderingModeFill)
+	}
+	line := makeFont(stroke(0, 1000, 500, 1000))
+	filled := makeFont(func(b *builder.Builder) {
+		b.Rectangle(0, 0, 500, 1000)
+		b.Fill()
+	})
+
+	for _, tc := range []struct {
+		name string
+		draw func(b *builder.Builder)
+		want rect.Rect
+		thin float64
+	}{
+		{"line", show(line), rect.Rect{LLy: 10, URx: 5, URy: 10}, 0.5},
+		{"dot at the origin", show(makeFont(stroke(0, 0, 0, 0))), rect.Rect{}, 0.5},
+		{"miter limit not known", show(makeFont(func(b *builder.Builder) {
+			b.SetLineWidth(0)
+			b.Rectangle(0, 0, 500, 1000)
+			b.Stroke()
+		})), rect.Rect{URx: 5, URy: 10}, math.Inf(1)},
+		{"font in a font", show(makeFont(func(b *builder.Builder) {
+			b.Transform(matrix.Scale(100, 100))
+			show(line)(b)
+		})), rect.Rect{LLy: 10, URx: 5, URy: 10}, 0.5},
+		{"outside the clipping path", func(b *builder.Builder) {
+			b.Rectangle(0, 0, 10, 9.9)
+			b.ClipNonZero()
+			b.EndPath()
+			show(line)(b)
+		}, rect.Rect{LLy: 9.9, URx: 5, URy: 9.9}, 0.5},
+		{"filled glyph", show(filled), rect.Rect{URx: 5, URy: 10}, 0},
+		{"stroking mode, zero width", func(b *builder.Builder) {
+			b.SetLineWidth(0)
+			showMode(filled, graphics.TextRenderingModeStroke)(b)
+		}, rect.Rect{URx: 5, URy: 10}, 0},
+		{"stroking mode, positive width", func(b *builder.Builder) {
+			b.SetLineWidth(4)
+			showMode(filled, graphics.TextRenderingModeFillStroke)(b)
+		}, rect.Rect{URx: 5, URy: 10}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := builder.New(content.PatternColored, nil, pdf.V2_0)
+			tc.draw(b)
+			stm, err := b.Harvest()
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, thin, painted := ink.Bounds(stm, content.PatternColored, b.Resources, nil)
+			if !painted {
+				t.Fatal("not painted")
+			}
+			checkRect(t, r, tc.want)
+			if !(math.Abs(thin-tc.thin) <= eps || thin == tc.thin) {
+				t.Errorf("got reach %g, want %g", thin, tc.thin)
+			}
+		})
 	}
 }
 
@@ -117,12 +379,12 @@ func TestBoundsInheritedCTMAndClip(t *testing.T) {
 	stm := stream("0 0 m 10 0 l S\n")
 	res := &content.Resources{}
 	plain := inheritedLine(4, graphics.LineCapButt)
-	want, _ := ink.Bounds(stm, content.PatternColored, res, plain)
+	want, _, _ := ink.Bounds(stm, content.PatternColored, res, plain)
 
 	gs := inheritedLine(4, graphics.LineCapButt)
 	gs.CTM = matrix.Matrix{3, 0, 0, 3, 100, 100}
 	gs.AppendClip(graphics.ClipPath{})
-	got, painted := ink.Bounds(stm, content.PatternColored, res, gs)
+	got, _, painted := ink.Bounds(stm, content.PatternColored, res, gs)
 	if !painted {
 		t.Fatal("not painted")
 	}
@@ -155,7 +417,7 @@ func TestBoundsInheritedText(t *testing.T) {
 	}
 	stm := stream(fmt.Sprintf("BT 5 6 Td <%x> Tj ET\n", []byte(codes)))
 
-	r, painted := ink.Bounds(stm, content.PatternColored, res, &gs)
+	r, _, painted := ink.Bounds(stm, content.PatternColored, res, &gs)
 	if !painted {
 		t.Fatal("not painted")
 	}
@@ -166,7 +428,7 @@ func TestBoundsInheritedText(t *testing.T) {
 		t.Errorf("bound %v does not start at the text position", r)
 	}
 
-	r, painted = ink.Bounds(stm, content.PatternColored, res, nil)
+	r, _, painted = ink.Bounds(stm, content.PatternColored, res, nil)
 	if !painted || !isInfinite(r) {
 		t.Errorf("unknown text parameters: got %v, %t; want infinite", r, painted)
 	}
@@ -180,19 +442,19 @@ func TestBoundsShading(t *testing.T) {
 	stm := stream("/Sh1 sh\n")
 	res := shadingRes()
 
-	r, painted := ink.Bounds(stm, content.PatternColored, res, nil)
+	r, _, painted := ink.Bounds(stm, content.PatternColored, res, nil)
 	if !painted || !isInfinite(r) {
 		t.Errorf("coloured: got %v, %t; want infinite", r, painted)
 	}
 
-	r, painted = ink.Bounds(stm, content.PatternUncolored, res, nil)
+	r, _, painted = ink.Bounds(stm, content.PatternUncolored, res, nil)
 	if painted || !r.IsZero() {
 		t.Errorf("uncoloured: got %v, %t; want nothing", r, painted)
 	}
 }
 
 func TestBoundsUnknownResources(t *testing.T) {
-	r, painted := ink.Bounds(stream("/Im1 Do\n"), content.PatternColored, nil, nil)
+	r, _, painted := ink.Bounds(stream("/Im1 Do\n"), content.PatternColored, nil, nil)
 	if !painted || !isInfinite(r) {
 		t.Errorf("got %v, %t; want infinite", r, painted)
 	}
@@ -201,7 +463,7 @@ func TestBoundsUnknownResources(t *testing.T) {
 func TestBoundsInheritedPage(t *testing.T) {
 	// a page inherits nothing, so the default line width of 1 applies
 	stm := stream("0 0 m 10 0 l S\n")
-	r, painted := ink.Bounds(stm, content.Page, &content.Resources{}, inheritedLine(4, graphics.LineCapButt))
+	r, _, painted := ink.Bounds(stm, content.Page, &content.Resources{}, inheritedLine(4, graphics.LineCapButt))
 	if !painted {
 		t.Fatal("not painted")
 	}
@@ -210,16 +472,16 @@ func TestBoundsInheritedPage(t *testing.T) {
 
 func TestAccumulator(t *testing.T) {
 	stm := stream("2 3 5 7 re f\n0 0 m 10 0 l S\n")
-	want, _ := ink.Bounds(stm, content.PatternColored, &content.Resources{}, inheritedLine(4, graphics.LineCapButt))
+	want, _, _ := ink.Bounds(stm, content.PatternColored, &content.Resources{}, inheritedLine(4, graphics.LineCapButt))
 
 	b := ink.New(content.PatternColored, &content.Resources{}, inheritedLine(4, graphics.LineCapButt))
-	if _, painted := b.Result(); painted {
+	if _, _, painted := b.Result(); painted {
 		t.Error("painted before any operator")
 	}
 	for name, args := range stm.NewIter().All() {
 		b.Apply(name, args)
 	}
-	got, painted := b.Result()
+	got, _, painted := b.Result()
 	if !painted {
 		t.Fatal("not painted")
 	}
@@ -241,7 +503,7 @@ func boundsOf(t *testing.T, inherit bool, draw func(b *builder.Builder)) rect.Re
 	if inherit {
 		res = nil
 	}
-	r, _ := ink.Bounds(stm, content.PatternColored, res, nil)
+	r, _, _ := ink.Bounds(stm, content.PatternColored, res, nil)
 	return r
 }
 

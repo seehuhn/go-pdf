@@ -349,81 +349,37 @@ func TestGlyphExtentReach(t *testing.T) {
 	}
 }
 
-// TestGlyphInkBounds checks the ink bounds of glyph procedures.
-func TestGlyphInkBounds(t *testing.T) {
-	harvest := func(b *builder.Builder) content.Stream {
-		t.Helper()
+// TestGlyphPaintBounds checks that the d1 box and the ink outside it are
+// reported separately.
+func TestGlyphPaintBounds(t *testing.T) {
+	for _, fill := range []bool{false, true} {
+		b := builder.New(content.Glyph, nil, pdf.V2_0)
+		b.Type3UncoloredGlyph(700, 0, 10, 20, 600, 800)
+		if fill {
+			b.Rectangle(-100, 30, 200, 1000)
+			b.Fill()
+		}
 		stream, err := b.Harvest()
 		if err != nil {
 			t.Fatal(err)
 		}
-		return stream
-	}
-
-	t.Run("d1 box", func(t *testing.T) {
-		b := builder.New(content.Glyph, nil, pdf.V2_0)
-		b.Type3UncoloredGlyph(700, 0, 10, 20, 600, 800)
-		b.Rectangle(-1000, -1000, 5000, 5000)
-		b.Fill()
-		got := type3.GlyphInkBounds(harvest(b), nil)
-		want := rect.Rect{LLx: 10, LLy: 20, URx: 600, URy: 800}
-		if got != want {
-			t.Errorf("got %v, want %v", got, want)
+		box, got, _, painted := type3.GlyphPaintBounds(stream, nil)
+		if want := (rect.Rect{LLx: 10, LLy: 20, URx: 600, URy: 800}); box != want {
+			t.Errorf("got box %v, want %v", box, want)
 		}
-	})
-
-	t.Run("d0 path", func(t *testing.T) {
-		b := builder.New(content.Glyph, nil, pdf.V2_0)
-		b.Type3ColoredGlyph(500, 0)
-		b.Rectangle(30, 40, 100, 900)
-		b.Fill()
-		got := type3.GlyphInkBounds(harvest(b), nil)
-		tight(rect.Rect{LLx: 30, LLy: 40, URx: 130, URy: 940})(t, got)
-	})
-
-	t.Run("no ink", func(t *testing.T) {
-		b := builder.New(content.Glyph, nil, pdf.V2_0)
-		b.Type3ColoredGlyph(500, 0)
-		if got := type3.GlyphInkBounds(harvest(b), nil); !got.IsZero() {
-			t.Errorf("got %v, want the zero rectangle", got)
+		if painted != fill {
+			t.Errorf("got painted=%t, want %t", painted, fill)
 		}
-	})
-
-	t.Run("unbounded", func(t *testing.T) {
-		b := builder.New(content.Glyph, nil, pdf.V2_0)
-		b.Type3ColoredGlyph(500, 0)
-		b.Rectangle(0, 0, 10, 10)
-		b.Stroke() // the line width is inherited
-		if got := type3.GlyphInkBounds(harvest(b), nil); !isInfinite(got) {
-			t.Errorf("got %v, want an infinite rectangle", got)
-		}
-	})
-}
-
-// TestGlyphPaintBounds checks that the bounds contain both the d1 box and
-// the ink outside it.
-func TestGlyphPaintBounds(t *testing.T) {
-	b := builder.New(content.Glyph, nil, pdf.V2_0)
-	b.Type3UncoloredGlyph(700, 0, 10, 20, 600, 800)
-	b.Rectangle(-100, 30, 200, 1000)
-	b.Fill()
-	stream, err := b.Harvest()
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := type3.GlyphPaintBounds(stream, nil)
-	for _, r := range []rect.Rect{
-		{LLx: 10, LLy: 20, URx: 600, URy: 800},
-		{LLx: -100, LLy: 30, URx: 100, URy: 1030},
-	} {
-		if !got.Covers(r) {
-			t.Errorf("bounds %v do not cover %v", got, r)
+		if fill {
+			tight(rect.Rect{LLx: -100, LLy: 30, URx: 100, URy: 1030})(t, got)
+		} else {
+			empty(t, got)
 		}
 	}
 }
 
-// TestGlyphPaintBoundsZeroBox checks that a d1 box without interior adds
-// nothing to the bounds.
+// TestGlyphPaintBoundsZeroBox checks that a d1 box without interior is
+// not reported.
 func TestGlyphPaintBoundsZeroBox(t *testing.T) {
 	ink := rect.Rect{LLx: 100, LLy: 200, URx: 300, URy: 400}
 	for _, fill := range []bool{false, true} {
@@ -437,7 +393,13 @@ func TestGlyphPaintBoundsZeroBox(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := type3.GlyphPaintBounds(stream, nil)
+		box, got, _, painted := type3.GlyphPaintBounds(stream, nil)
+		if !box.IsZero() {
+			t.Errorf("got box %v, want none", box)
+		}
+		if painted != fill {
+			t.Errorf("got painted=%t, want %t", painted, fill)
+		}
 		if !fill {
 			if !got.IsZero() {
 				t.Errorf("got %v, want the zero rectangle", got)
@@ -452,14 +414,149 @@ func TestGlyphPaintBoundsZeroBox(t *testing.T) {
 // nothing, and of a procedure which cannot be analysed.
 func TestGlyphPaintBoundsUnpainted(t *testing.T) {
 	empty := &content.Operators{}
-	if got := type3.GlyphPaintBounds(nil, nil); !got.IsZero() {
-		t.Errorf("nil procedure: got %v, want the zero rectangle", got)
+	if _, got, thin, painted := type3.GlyphPaintBounds(nil, nil); painted || !got.IsZero() || thin != 0 {
+		t.Errorf("nil procedure: got %v, %g, %t; want nothing", got, thin, painted)
 	}
-	if got := type3.GlyphPaintBounds(empty, nil); !got.IsZero() {
-		t.Errorf("empty procedure: got %v, want the zero rectangle", got)
+	if _, got, thin, painted := type3.GlyphPaintBounds(empty, nil); painted || !got.IsZero() || thin != 0 {
+		t.Errorf("empty procedure: got %v, %g, %t; want nothing", got, thin, painted)
 	}
 	malformed := &content.Operators{Ops: []content.Operator{
 		{Name: content.OpFill},
 	}}
-	infinite(t, type3.GlyphPaintBounds(malformed, nil))
+	_, got, _, painted := type3.GlyphPaintBounds(malformed, nil)
+	if !painted {
+		t.Error("malformed procedure reported as blank")
+	}
+	infinite(t, got)
+}
+
+// TestGlyphPaintBoundsThin checks the bounds of glyphs which stroke a line of
+// zero width.
+func TestGlyphPaintBoundsThin(t *testing.T) {
+	line := rect.Rect{LLx: 100, LLy: 800, URx: 400, URy: 800}
+	box := rect.Rect{LLx: 10, LLy: 20, URx: 500, URy: 700}
+	draw := func(d1 bool) content.Stream {
+		t.Helper()
+		b := builder.New(content.Glyph, nil, pdf.V2_0)
+		if d1 {
+			b.Type3UncoloredGlyph(700, 0, box.LLx, box.LLy, box.URx, box.URy)
+		} else {
+			b.Type3ColoredGlyph(700, 0)
+		}
+		b.SetLineWidth(0)
+		b.SetLineCap(graphics.LineCapButt)
+		b.MoveTo(line.LLx, line.LLy)
+		b.LineTo(line.URx, line.URy)
+		b.Stroke()
+		stream, err := b.Harvest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stream
+	}
+
+	for _, tc := range []struct {
+		name string
+		d1   bool
+	}{
+		{"d0", false},
+		{"d1", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, got, thin, _ := type3.GlyphPaintBounds(draw(tc.d1), nil)
+			within(line, line)(t, got)
+			if math.Abs(thin-0.5) > eps {
+				t.Errorf("got reach %g, want 0.5", thin)
+			}
+		})
+	}
+}
+
+// TestZeroWidthReach checks that the geometry of a font gives the largest
+// reach of the zero-width strokes in its glyphs.
+func TestZeroWidthReach(t *testing.T) {
+	draw := func(d1 bool, x, width float64, lineCap graphics.LineCapStyle) content.Stream {
+		t.Helper()
+		b := builder.New(content.Glyph, nil, pdf.V2_0)
+		if d1 {
+			b.Type3UncoloredGlyph(500, 0, 100, 0, 400, 100)
+		} else {
+			b.Type3ColoredGlyph(500, 0)
+		}
+		b.SetLineWidth(width)
+		b.SetLineCap(lineCap)
+		b.MoveTo(x, 100)
+		b.LineTo(x+300, 100)
+		b.Stroke()
+		stream, err := b.Harvest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stream
+	}
+	wide := &type3.Glyph{Name: "A", Content: draw(false, 100, 10, graphics.LineCapSquare)}
+	butt := &type3.Glyph{Name: "B", Content: draw(false, 100, 0, graphics.LineCapButt)}
+	square := &type3.Glyph{Name: "C", Content: draw(false, 100, 0, graphics.LineCapSquare)}
+	confined := &type3.Glyph{Name: "D", Content: draw(true, 100, 0, graphics.LineCapSquare)}
+	unbounded := &type3.Glyph{Name: "E", Content: draw(false, 1e7, 0, graphics.LineCapSquare)}
+
+	for _, tc := range []struct {
+		name   string
+		glyphs []*type3.Glyph
+		want   float64
+	}{
+		{"positive width", []*type3.Glyph{{}, wide}, 0},
+		{"zero width", []*type3.Glyph{{}, wide, butt}, 0.5},
+		{"largest of several", []*type3.Glyph{{}, square, butt}, math.Sqrt2 / 2},
+		{"confined to d1 box", []*type3.Glyph{{}, confined}, 0},
+		{"infinite extent", []*type3.Glyph{{}, unbounded, butt}, 0.5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			F := &type3.Font{Glyphs: tc.glyphs, FontMatrix: glyphMatrix}
+			inst, err := F.New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := inst.GetGeometry().ZeroWidthReach; math.Abs(got-tc.want) > eps {
+				t.Errorf("got reach %g, want %g", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestGlyphExtentOrigin checks that a glyph which only paints a dot at the
+// origin is not reported as blank.
+func TestGlyphExtentOrigin(t *testing.T) {
+	got := glyphExtent(t, false, func(b *builder.Builder) {
+		b.SetLineWidth(0)
+		b.SetLineCap(graphics.LineCapRound)
+		b.MoveTo(0, 0)
+		b.LineTo(0, 0)
+		b.Stroke()
+	})
+	if got.IsZero() {
+		t.Error("glyph reported as blank")
+	}
+	within(rect.Rect{}, rect.Rect{})(t, got)
+}
+
+// TestGlyphPaintBoundsDot checks that a glyph which only paints a dot at the
+// origin differs from a blank one.
+func TestGlyphPaintBoundsDot(t *testing.T) {
+	b := builder.New(content.Glyph, nil, pdf.V2_0)
+	b.Type3ColoredGlyph(500, 0)
+	b.SetLineWidth(0)
+	b.SetLineCap(graphics.LineCapRound)
+	b.MoveTo(0, 0)
+	b.LineTo(0, 0)
+	b.Stroke()
+	stream, err := b.Harvest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, got, _, painted := type3.GlyphPaintBounds(stream, nil)
+	if !painted {
+		t.Error("glyph reported as blank")
+	}
+	within(rect.Rect{}, rect.Rect{})(t, got)
 }

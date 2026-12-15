@@ -16,6 +16,7 @@ import (
 
 	"seehuhn.de/go/pdf"
 	"seehuhn.de/go/pdf/font"
+	"seehuhn.de/go/pdf/font/dict"
 	"seehuhn.de/go/pdf/graphics"
 	"seehuhn.de/go/pdf/graphics/content"
 	"seehuhn.de/go/pdf/graphics/form"
@@ -106,6 +107,31 @@ func hasSegment(q path.Path) bool {
 	return false
 }
 
+// hasJoin reports whether a stroke of the path p can have joins.  This is the
+// case unless every sub-path is a single straight line.  Curves count, since
+// a device can draw them as a sequence of lines.
+func hasJoin(p path.Path) bool {
+	lines := 0
+	for cmd := range p {
+		switch cmd {
+		case path.CmdMoveTo:
+			lines = 0
+		case path.CmdLineTo:
+			lines++
+			if lines > 1 {
+				return true
+			}
+		case path.CmdClose:
+			if lines > 0 {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	return false
+}
+
 // isFinitePath reports whether all coordinates of the path q are finite.
 func isFinitePath(q path.Path) bool {
 	for _, pts := range q {
@@ -152,6 +178,25 @@ func (a region) intersect(b region) region {
 	return region{r: r}
 }
 
+// nearest returns the part of b which is nearest to a, along each axis: the
+// intersection of a and b where they meet, and otherwise a part of the edge
+// of b.  A point of b which is at most dx from a along the x-axis and at most
+// dy along the y-axis has at most the same distances from the result.
+func (a region) nearest(b region) region {
+	switch {
+	case a.empty || b.empty:
+		return region{empty: true}
+	case a.unbounded:
+		return b
+	case b.unbounded:
+		return a
+	}
+	return region{r: rect.Rect{
+		LLx: min(max(a.r.LLx, b.r.LLx), b.r.URx), LLy: min(max(a.r.LLy, b.r.LLy), b.r.URy),
+		URx: max(min(a.r.URx, b.r.URx), b.r.LLx), URy: max(min(a.r.URy, b.r.URy), b.r.LLy),
+	}}
+}
+
 // union returns the smallest region containing a and b.
 func union(a, b region) region {
 	switch {
@@ -162,8 +207,11 @@ func union(a, b region) region {
 	case a.unbounded || b.unbounded:
 		return wholePlane
 	}
-	a.r.Extend(b.r)
-	return a
+	// Rect.Extend would leave out a rectangle which is a point at the origin
+	return region{r: rect.Rect{
+		LLx: min(a.r.LLx, b.r.LLx), LLy: min(a.r.LLy, b.r.LLy),
+		URx: max(a.r.URx, b.r.URx), URy: max(a.r.URy, b.r.URy),
+	}}
 }
 
 // Accumulator bounds the ink a content stream paints, from its operators
@@ -182,7 +230,11 @@ type Accumulator struct {
 	// fontExtents caches the union of all glyph extents of a font.
 	fontExtents map[font.Instance]rect.Rect
 
-	ink region
+	// ink contains the ink painted so far, except that strokes of zero
+	// width reach beyond it along each axis by up to thin times the extent
+	// of the pen they are painted with
+	ink  region
+	thin float64
 }
 
 // New returns an Accumulator for a content stream whose operators are then
@@ -215,16 +267,16 @@ func (b *Accumulator) Apply(name content.OpName, args []pdf.Object) {
 	b.apply(name, args)
 }
 
-// Result returns a rectangle which contains all ink the operators given so
-// far paint.  The results are as for [Bounds].
-func (b *Accumulator) Result() (r rect.Rect, painted bool) {
+// Result returns a bound for all ink the operators given so far paint.  The
+// results are as for [Bounds].
+func (b *Accumulator) Result() (r rect.Rect, thin float64, painted bool) {
 	switch {
 	case b.ink.empty:
-		return rect.Rect{}, false
+		return rect.Rect{}, 0, false
 	case b.ink.unbounded:
-		return infiniteRect, true
+		return infiniteRect, 0, true
 	}
-	return b.ink.r, true
+	return b.ink.r, b.thin, true
 }
 
 // done reports whether the ink has no bound, so that no further operator
@@ -241,6 +293,34 @@ func (b *Accumulator) add(r region) {
 // addClipped records ink which lies in r, before clipping by cps.
 func (b *Accumulator) addClipped(r region, cps []graphics.ClipPath) {
 	b.ink = union(b.ink, r.intersect(b.clipRegion(cps)))
+}
+
+// addThin records ink which lies in r before clipping by cps, except that
+// strokes of zero width reach beyond r by up to thin times the extent of the
+// pen.  If thin is zero, there are no such strokes.
+func (b *Accumulator) addThin(r region, cps []graphics.ClipPath, thin float64) {
+	if thin == 0 {
+		b.addClipped(r, cps)
+		return
+	}
+	// the ink can reach inside the clipping path where r does not
+	r = r.nearest(b.clipRegion(cps))
+	if r.empty {
+		return
+	}
+	b.ink = union(b.ink, r)
+	b.thin = max(b.thin, thin)
+}
+
+// strokeThin returns how far a stroke under the current graphics state
+// reaches beyond the bound for a line of no width, as for [Accumulator.addThin].
+// This is zero unless the line width is zero.  The argument joins is as for
+// [Accumulator.penReach].
+func (b *Accumulator) strokeThin(joins bool) float64 {
+	if !b.st.IsSet(graphics.StateLineWidth) || b.st.GState.LineWidth > 0 {
+		return 0
+	}
+	return b.penReach(joins) / 2
 }
 
 // clipEntry is one entry of [Accumulator.clips].
@@ -310,7 +390,7 @@ func (b *Accumulator) apply(name content.OpName, args []pdf.Object) {
 			b.addClipped(pathRegion(p.Transform(gs.CTM)), cps)
 		}
 		if pp.Stroke {
-			b.addClipped(b.strokeRegion(p), cps)
+			b.addThin(b.strokeRegion(p), cps, b.strokeThin(hasJoin(p)))
 		}
 		return
 	}
@@ -461,13 +541,23 @@ func (b *Accumulator) addText(s pdf.String) {
 	if F == nil {
 		return
 	}
+	geomFont, hasGeom := F.(interface{ GetGeometry() *font.Geometry })
+	outliner, hasOutlines := F.(font.Outliner)
+
 	stroked := mode == graphics.TextRenderingModeStroke ||
 		mode == graphics.TextRenderingModeFillStroke ||
 		mode == graphics.TextRenderingModeStrokeClip ||
 		mode == graphics.TextRenderingModeFillStrokeClip
+	if stroked && !hasOutlines {
+		// the rendering mode does not make a Type 3 glyph procedure stroke
+		_, isType3 := F.FontInfo().(*dict.FontInfoType3)
+		stroked = !isType3
+	}
 
-	geomFont, hasGeom := F.(interface{ GetGeometry() *font.Geometry })
-	outliner, hasOutlines := F.(font.Outliner)
+	thin := 0.0
+	if hasGeom {
+		thin = geomFont.GetGeometry().ZeroWidthReach
+	}
 	for code := range F.Codes(s) {
 		if visible {
 			var ext rect.Rect
@@ -486,7 +576,7 @@ func (b *Accumulator) addText(s pdf.String) {
 				ext = b.allExtents(F, geomFont.GetGeometry())
 			}
 			if !ext.IsZero() {
-				b.addGlyph(ext, gs.GlyphMatrix(&code).Mul(gs.CTM), stroked)
+				b.addGlyph(ext, gs.GlyphMatrix(&code).Mul(gs.CTM), thin, stroked)
 			}
 		}
 		gs.AdvanceTextMatrix(&code)
@@ -494,8 +584,10 @@ func (b *Accumulator) addText(s pdf.String) {
 }
 
 // addGlyph records the ink of a glyph with extent ext, which M maps to the
-// stream's coordinate space.
-func (b *Accumulator) addGlyph(ext rect.Rect, M matrix.Matrix, stroked bool) {
+// stream's coordinate space.  Strokes of zero width inside the glyph reach
+// beyond the extent by thin, as for [Accumulator.addThin].  If stroked is set,
+// the outline of the glyph is stroked.
+func (b *Accumulator) addGlyph(ext rect.Rect, M matrix.Matrix, thin float64, stroked bool) {
 	if isInfinite(ext) {
 		b.add(wholePlane)
 		return
@@ -511,40 +603,55 @@ func (b *Accumulator) addGlyph(ext rect.Rect, M matrix.Matrix, stroked bool) {
 		hx := reach * math.Hypot(C[0], C[2])
 		hy := reach * math.Hypot(C[1], C[3])
 		r = rect.Rect{LLx: r.LLx - hx, LLy: r.LLy - hy, URx: r.URx + hx, URy: r.URy + hy}
+		thin = max(thin, b.strokeThin(true))
 	}
-	b.add(rectRegion(r))
+	b.addThin(rectRegion(r), b.st.GState.ClipPaths, thin)
 }
 
 // strokeReach returns how far, in user space, the stroke of an outline
 // whose corners can be of any sharpness reaches beyond the outline.  The
-// result is false where there is no bound.
-//
-// The pen is half the line width across.  A miter join reaches out by at
-// most the miter limit times this, and a square cap by the square root of
-// two times this.
+// result is false where there is no bound.  A line of zero width is bounded
+// as a line of no width, see [strokeWidth].
 func (b *Accumulator) strokeReach() (float64, bool) {
-	st := b.st
-	gs := st.GState
-	if !st.IsSet(graphics.StateLineWidth) {
+	if !b.st.IsSet(graphics.StateLineWidth) {
 		return 0, false
 	}
+	w := strokeWidth(b.st.GState.LineWidth)
+	if w == 0 {
+		return 0, true
+	}
+	k := b.penReach(true)
+	return k * w / 2, !math.IsInf(k, 1)
+}
+
+// penReach returns how far a stroke reaches beyond its path, as a multiple of
+// half the line width.  If joins is set, the path can have corners of any
+// sharpness, and otherwise it has none.  The result is infinite where the
+// miter limit is needed but not known.
+//
+// The pen reaches half the line width beyond the path.  A miter join
+// reaches out by at most the miter limit times this, and a square cap by the
+// square root of two times this.
+func (b *Accumulator) penReach(joins bool) float64 {
+	st := b.st
+	gs := st.GState
 	k := 1.0
-	if !st.IsSet(graphics.StateLineJoin) || gs.LineJoin == graphics.LineJoinMiter {
+	if joins && (!st.IsSet(graphics.StateLineJoin) || gs.LineJoin == graphics.LineJoinMiter) {
 		if !st.IsSet(graphics.StateMiterLimit) {
-			return 0, false
+			return math.Inf(1)
 		}
 		k = max(k, gs.MiterLimit)
 	}
 	if !st.IsSet(graphics.StateLineCap) || gs.LineCap == graphics.LineCapSquare {
 		k = max(k, math.Sqrt2)
 	}
-	return k * strokeWidth(gs.LineWidth) / 2, true
+	return k
 }
 
 // strokeWidth returns the width a line of the given width parameter is
 // bounded as.  A width which is not positive asks for the thinnest line the
-// device can paint.  This is bounded as a line of no width: it reaches less
-// than a device pixel beyond the path, as the edge of a filled area can.
+// device can paint.  This is bounded as a line of no width, and
+// [Accumulator.strokeThin] gives how far its ink reaches beyond that.
 func strokeWidth(w float64) float64 {
 	if w <= 0 {
 		return 0
@@ -574,6 +681,12 @@ func (b *Accumulator) strokeRegion(p path.Path) region {
 	if !st.IsSet(graphics.StateLineJoin) {
 		joins = []graphics.LineJoinStyle{graphics.LineJoinMiter, graphics.LineJoinRound}
 	}
+	width := strokeWidth(gs.LineWidth)
+	if width == 0 {
+		// Joins add nothing to a line of no width, but miter joins without
+		// limit can leave a curve without bound.
+		joins = []graphics.LineJoinStyle{graphics.LineJoinBevel}
+	}
 	miterLimit := gs.MiterLimit
 	if !st.IsSet(graphics.StateMiterLimit) {
 		miterLimit = math.Inf(1)
@@ -586,7 +699,7 @@ func (b *Accumulator) strokeRegion(p path.Path) region {
 	for _, lineCap := range caps {
 		for _, join := range joins {
 			opt := path.StrokeOptions{
-				Width:      strokeWidth(gs.LineWidth),
+				Width:      width,
 				Cap:        lineCap,
 				Join:       join,
 				MiterLimit: miterLimit,
@@ -813,9 +926,29 @@ func getNumber(obj pdf.Object) (float64, bool) {
 	return 0, false
 }
 
-// Bounds returns a rectangle which contains all ink the content stream stm
-// paints, in the coordinate space in effect at the start of the stream,
-// called the stream's coordinate space below.
+// Bounds returns a bound for the ink the content stream stm paints, in the
+// coordinate space in effect at the start of the stream, called the stream's
+// coordinate space below.
+//
+// The rectangle r contains all ink, except for that of strokes with a line
+// width of zero.  Such a stroke is as thin as the output device can paint
+// it, and r bounds it as a line of no width.  The pen of the device can be an
+// ellipse in the stream's coordinate space, since the scale of the device can
+// depend on the direction.  If the bounding box of this ellipse has width w
+// and height h, the ink reaches beyond r by at most thin times w to the left
+// and right, and by at most thin times h at the top and bottom.  Where the
+// stream paints no such stroke, thin is zero.  It is positive infinity where
+// such a stroke can have miter joins and the miter limit is not known.  If the
+// ZeroWidthReach in the [font.Geometry] of a Type 3 font is positive, all text
+// shown in this font counts as painting such a stroke.  Where a glyph of a
+// Type 3 font clips such a stroke and is shown rotated or sheared, the ink can
+// reach further than this, by an amount comparable to the size of the pen.
+//
+// The ink of a stroke of zero width can reach inside the clipping path even
+// if the path of the stroke lies outside.  How far it reaches depends on the
+// device.  Every such stroke therefore counts as painted, and r contains the
+// part of the bounding box of the clipping path which is nearest to it,
+// however far away the stroke is.  Only an empty clipping path hides it.
 //
 // The content type ct is the kind of the stream.  It decides, for example,
 // that the stream of an uncoloured pattern or glyph ignores shadings and
@@ -831,13 +964,14 @@ func getNumber(obj pdf.Object) (float64, bool) {
 // inherited does not mark as set can take any value.  A page, which inherits
 // nothing, ignores inherited.
 //
-// If painted is false, the stream paints nothing and r is the zero rectangle.
+// If painted is false, the stream paints nothing, and r and thin are zero.
 // Where the ink has no bound, r is infinite on all four sides: LLx and LLy
-// are negative infinity, and URx and URy are positive infinity.  A stream
-// which cannot be read is treated as ink without bound.
-func Bounds(stm content.Stream, ct content.Type, res *content.Resources, inherited *graphics.State) (r rect.Rect, painted bool) {
+// are negative infinity, and URx and URy are positive infinity.  In this
+// case, thin is zero.  A stream which cannot be read is treated as ink
+// without bound.
+func Bounds(stm content.Stream, ct content.Type, res *content.Resources, inherited *graphics.State) (r rect.Rect, thin float64, painted bool) {
 	if stm == nil {
-		return rect.Rect{}, false
+		return rect.Rect{}, 0, false
 	}
 	b := New(ct, res, inherited)
 	it := stm.NewIter()
@@ -848,7 +982,7 @@ func Bounds(stm content.Stream, ct content.Type, res *content.Resources, inherit
 		}
 	}
 	if !b.done() && it.Err() != nil {
-		return infiniteRect, true
+		return infiniteRect, 0, true
 	}
 	return b.Result()
 }

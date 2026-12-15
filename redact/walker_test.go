@@ -17,6 +17,7 @@ import (
 	"seehuhn.de/go/pdf"
 	"seehuhn.de/go/pdf/font"
 	"seehuhn.de/go/pdf/font/cmap"
+	"seehuhn.de/go/pdf/font/standard"
 	"seehuhn.de/go/pdf/font/truetype"
 	"seehuhn.de/go/pdf/font/type3"
 	"seehuhn.de/go/pdf/graphics"
@@ -1593,6 +1594,59 @@ func TestClipModeRemoved(t *testing.T) {
 			_, dicts = pageDicts(t, out)
 			if emptyClipFollows(pageOps(t, out, dicts[0])) {
 				t.Error("empty clip, but nothing was removed")
+			}
+		})
+	}
+}
+
+// TestClipModeNoOutlines checks that glyphs which add nothing to the clipping
+// path do not decide whether an empty clip replaces the removed text.
+func TestClipModeNoOutlines(t *testing.T) {
+	b := builder.New(content.Glyph, nil, pdf.V2_0)
+	b.Type3ColoredGlyph(500, 0)
+	b.Rectangle(100, 0, 300, 700)
+	b.Fill()
+	stream, err := b.Harvest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	F := &type3.Font{
+		Glyphs:     []*type3.Glyph{{}, {Name: "A", Content: stream}},
+		FontMatrix: matrix.Matrix{0.001, 0, 0, 0.001, 0, 0},
+	}
+	t3, err := F.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	courier, err := standard.Courier.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	showT3 := "/T3 10 Tf " + hexShow(t, t3, "A") + " Tj "
+	showH := "/C 10 Tf " + hexShow(t, courier, "H") + " Tj "
+	showSpace := "/C 10 Tf " + hexShow(t, courier, " ") + " Tj "
+
+	// the first glyph is at x=50, and the second one at x=100
+	const next = "50 0 Td "
+	cases := []struct {
+		name, text string
+		region     pdf.Array
+		want       bool
+	}{
+		{"Type 3 removed", showT3, rect(40, 90, 70, 120), false},
+		{"outline removed, Type 3 kept", showH + next + showT3, rect(40, 90, 70, 120), true},
+		{"Type 3 removed, outline kept", showT3 + next + showH, rect(40, 90, 70, 120), false},
+		{"space removed", showSpace, rect(40, 90, 70, 120), false},
+		{"outline removed, space kept", showH + next + showSpace, rect(40, 90, 70, 120), true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			data := "q 4 Tr BT 50 100 Td " + c.text + "ET 0 0 300 300 re f Q"
+			o := &srcOpts{fonts: map[pdf.Name]font.Instance{"T3": t3, "C": courier}}
+			out := writeAndRead(t, textSourceOpt(t, data, o, pdf.Dict{"Rect": c.region}), nil, "")
+			_, dicts := pageDicts(t, out)
+			if got := emptyClipFollows(pageOps(t, out, dicts[0])); got != c.want {
+				t.Errorf("empty clip is %t, want %t", got, c.want)
 			}
 		})
 	}

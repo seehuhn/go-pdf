@@ -22,58 +22,30 @@ func isInfinite(r rect.Rect) bool {
 	return math.IsInf(r.LLx, -1)
 }
 
-// GlyphInkBounds returns a rectangle in glyph space which contains all ink
-// the glyph procedure proc paints.
+// GlyphPaintBounds returns bounds in glyph space for what the glyph procedure
+// proc paints, whatever the graphics state the glyph inherits when it is shown.
 //
-// For a d1 glyph whose bounding box has an interior, the result is this box.
-// Otherwise it is derived from the painting operators, and it holds for every
-// graphics state which the glyph can inherit when it is shown.  The resources
-// res are those of the glyph; nil stands for resources inherited from the
-// page.
+// The rectangle box is the bounding box of the d1 operator.  It is zero if the
+// glyph has no such box, or if the box has no interior.
 //
-// The result is infinite on all four sides where the ink has no bound, and
-// for a procedure which cannot be analysed.  It is the zero rectangle for a
-// nil or empty procedure and for a glyph which paints nothing.
-func GlyphInkBounds(proc content.Stream, res *content.Resources) rect.Rect {
-	g := &Glyph{Content: proc}
-	_, bbox, err := g.extract(res, true)
-	if err != nil {
-		return infiniteRect
-	}
-	return bbox
-}
-
-// GlyphPaintBounds returns a rectangle in glyph space which contains the
-// bounding box of the d1 operator, if the glyph has one, and all ink the
-// glyph procedure proc paints.  Unlike [GlyphInkBounds], it does not rely on
-// the box to confine the ink.  A d1 box without interior, such as the
-// all-zero box, is ignored.
+// The rectangle r contains all ink, including any outside box.  Strokes with a
+// line width of zero are bounded as lines of no width.  The result thin gives
+// how far their ink reaches beyond r, as described for [ink.Bounds].
 //
 // The resources res are those of the glyph; nil stands for resources
-// inherited from the page.  The result is infinite on all four sides where
-// the ink has no bound, and for a procedure which cannot be analysed.  It is
-// the zero rectangle for a nil or empty procedure and for a glyph without
-// box and without ink.
-func GlyphPaintBounds(proc content.Stream, res *content.Resources) rect.Rect {
+// inherited from the page.
+//
+// If painted is false, the glyph has no ink, and r and thin are zero.  This is
+// the case for a nil or empty procedure.  The rectangle r is infinite on all
+// four sides, and thin is zero, where the ink has no bound and for a procedure
+// which cannot be analysed.
+func GlyphPaintBounds(proc content.Stream, res *content.Resources) (box, r rect.Rect, thin float64, painted bool) {
 	a, err := analyseGlyph(proc, res, false)
 	if err != nil {
-		return infiniteRect
+		return rect.Rect{}, infiniteRect, 0, true
 	}
-	if a.empty {
-		return rect.Rect{}
+	if a.metrics.HasBBox() {
+		box = a.metrics.BBox
 	}
-	hasBox := a.metrics.HasBBox()
-	switch {
-	case !hasBox && !a.painted:
-		return rect.Rect{}
-	case !hasBox:
-		return a.ink
-	case !a.metrics.BBox.IsFinite() || isInfinite(a.ink):
-		return infiniteRect
-	case !a.painted:
-		return a.metrics.BBox
-	}
-	r := a.metrics.BBox
-	r.Extend(a.ink)
-	return r
+	return box, a.ink, a.thin, a.painted
 }

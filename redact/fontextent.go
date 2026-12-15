@@ -109,6 +109,10 @@ func usableBBox(b georect.Rect) (georect.Rect, bool) {
 type glyphBoxes struct {
 	vertical bool
 
+	// type3 is set for a Type 3 font, whose glyph procedures paint the same
+	// ink in every text rendering mode which shows glyphs
+	type3 bool
+
 	// descent and ascent give the vertical extent of the advance box, in
 	// text space units
 	descent, ascent float64
@@ -125,7 +129,7 @@ type glyphBoxes struct {
 	ink inkFunc
 
 	// inks caches ink by CID
-	inks map[cid.CID]georect.Rect
+	inks map[cid.CID]glyphInk
 }
 
 // A font which is neither embedded nor one of the standard 14 fonts is drawn
@@ -231,8 +235,9 @@ func newGlyphBoxes(f font.Instance) *glyphBoxes {
 	g := &glyphBoxes{
 		vertical: f.WritingMode() == font.Vertical,
 		ink:      newInkFunc(info),
-		inks:     map[cid.CID]georect.Rect{},
+		inks:     map[cid.CID]glyphInk{},
 	}
+	_, g.type3 = info.(*dict.FontInfoType3)
 	g.substituted = isSubstituted(info)
 	g.descent, g.ascent = advanceExtent(f, info, g.substituted)
 	if g.substituted {
@@ -243,15 +248,31 @@ func newGlyphBoxes(f font.Instance) *glyphBoxes {
 	return g
 }
 
-// points returns the corners of the box of the glyph for a code, in the
-// text space of the glyph, relative to its horizontal origin.  The result is
-// false if the box has no bound.  The analysis of a glyph is charged to the
-// work budget with charge, once per glyph.
+// A glyphPoints gives the box of a glyph, in the text space of the glyph and
+// relative to its horizontal origin.  The box is the convex hull of the points
+// in fixed and of the ink, which strokes can widen.
+type glyphPoints struct {
+	// fixed holds the corners of the advance box, and of the bounding box a
+	// Type 3 glyph declares
+	fixed []vec.Vec2
+
+	// ink holds the corners of rectangles which contain the ink.  It is empty
+	// for a blank glyph, and equals fixed where the font gives no ink bounds
+	// for individual glyphs.
+	ink []vec.Vec2
+
+	// zeroWidth is as for [glyphInk]
+	zeroWidth bool
+}
+
+// points returns the box of the glyph for a code.  The result bounded is false
+// if the box has no bound.  The analysis of a glyph is charged to the work
+// budget with charge, once per glyph.
 //
 // Where the CMap of a CID-keyed font gives a notdef CID for the code, the
 // box also covers the ink of that glyph, which a viewer shows if the font
 // lacks the glyph of the CID.
-func (g *glyphBoxes) points(code *font.Code, charge func(int64) error) ([]vec.Vec2, bool, error) {
+func (g *glyphBoxes) points(code *font.Code, charge func(int64) error) (p glyphPoints, bounded bool, err error) {
 	x0, x1 := min(0, code.Width), max(0, code.Width)
 	if g.xRange != nil {
 		x0, x1 = min(x0, g.xRange[0]), max(x1, g.xRange[1])
@@ -263,46 +284,85 @@ func (g *glyphBoxes) points(code *font.Code, charge func(int64) error) ([]vec.Ve
 			x0 = min(x0, -substHi*s)
 		}
 	}
-	pts := []vec.Vec2{{X: x0, Y: g.descent}, {X: x1, Y: g.descent}, {X: x1, Y: g.ascent}, {X: x0, Y: g.ascent}}
+	p.fixed = []vec.Vec2{{X: x0, Y: g.descent}, {X: x1, Y: g.descent}, {X: x1, Y: g.ascent}, {X: x0, Y: g.ascent}}
 	if g.vertical {
 		// the box together with the displacement of the glyph
-		pts = append(pts,
+		p.fixed = append(p.fixed,
 			vec.Vec2{X: code.VerticalOriginX, Y: code.VerticalOriginY},
 			vec.Vec2{X: code.VerticalOriginX, Y: code.VerticalOriginY + code.VerticalAdvance})
 	}
 
 	if g.ink == nil {
-		return pts, true, nil
+		p.ink = p.fixed
+		return p, true, nil
 	}
-	cids := []cid.CID{code.CID}
-	if code.Notdef != 0 && code.Notdef != code.CID {
-		cids = append(cids, code.Notdef)
-	}
-	for _, c := range cids {
+	for _, c := range inkCIDs(code) {
 		ink, err := g.inkOf(c, charge)
-		switch {
-		case err != nil:
-			return nil, false, err
-		case !ink.IsFinite():
-			return nil, false, nil
-		case !ink.IsZero():
-			pts = append(pts,
-				vec.Vec2{X: ink.LLx, Y: ink.LLy}, vec.Vec2{X: ink.URx, Y: ink.LLy},
-				vec.Vec2{X: ink.URx, Y: ink.URy}, vec.Vec2{X: ink.LLx, Y: ink.URy})
+		if err != nil {
+			return glyphPoints{}, false, err
+		}
+		if !ink.IsFinite() {
+			return glyphPoints{}, false, nil
+		}
+		if !ink.IsZero() {
+			p.zeroWidth = p.zeroWidth || ink.zeroWidth
+			p.ink = appendCorners(p.ink, ink.Rect)
+		}
+		if !ink.box.IsZero() {
+			p.fixed = appendCorners(p.fixed, ink.box)
 		}
 	}
-	return pts, true, nil
+	return p, true, nil
+}
+
+// appendCorners appends the corners of r to pts.
+func appendCorners(pts []vec.Vec2, r georect.Rect) []vec.Vec2 {
+	return append(pts,
+		vec.Vec2{X: r.LLx, Y: r.LLy}, vec.Vec2{X: r.URx, Y: r.LLy},
+		vec.Vec2{X: r.URx, Y: r.URy}, vec.Vec2{X: r.LLx, Y: r.URy})
+}
+
+// inkCIDs returns the CIDs whose glyphs a viewer can show for a code.
+func inkCIDs(code *font.Code) []cid.CID {
+	if code.Notdef != 0 && code.Notdef != code.CID {
+		return []cid.CID{code.CID, code.Notdef}
+	}
+	return []cid.CID{code.CID}
+}
+
+// hasOutline reports whether the glyph for a code adds to the clipping path
+// in the clipping text rendering modes.  This is not the case for blank glyphs
+// and for the glyphs of a Type 3 font.  Where the font gives no ink bounds for
+// individual glyphs, every glyph is taken to have an outline.  The argument
+// charge is as for [glyphBoxes.points].
+func (g *glyphBoxes) hasOutline(code *font.Code, charge func(int64) error) (bool, error) {
+	if g.type3 {
+		return false, nil
+	}
+	if g.ink == nil {
+		return true, nil
+	}
+	for _, c := range inkCIDs(code) {
+		ink, err := g.inkOf(c, charge)
+		if err != nil {
+			return false, err
+		}
+		if !ink.IsZero() {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // inkOf returns the ink bounds of the glyph for the CID c, analysing the
 // glyph on first use.
-func (g *glyphBoxes) inkOf(c cid.CID, charge func(int64) error) (georect.Rect, error) {
+func (g *glyphBoxes) inkOf(c cid.CID, charge func(int64) error) (glyphInk, error) {
 	if ink, ok := g.inks[c]; ok {
 		return ink, nil
 	}
 	ink, err := g.ink(c, charge)
 	if err != nil {
-		return georect.Rect{}, err
+		return glyphInk{}, err
 	}
 	g.inks[c] = ink
 	return ink, nil

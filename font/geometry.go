@@ -29,8 +29,19 @@ type Geometry struct {
 	// GlyphExtents holds, for each glyph, a rectangle which contains the
 	// glyph's ink.  It is the zero rectangle for a blank glyph, and infinite
 	// on all four sides for a Type 3 glyph whose ink has no bound of
-	// reasonable size; see [Geometry.IsUnbounded].
+	// reasonable size; see [Geometry.IsUnbounded].  Strokes of zero width in
+	// a Type 3 glyph are included as lines of no width; see ZeroWidthReach.
 	GlyphExtents []rect.Rect // indexed by GID, text space units
+
+	// ZeroWidthReach is only used for Type 3 fonts, and is zero for all other
+	// fonts.  It gives how far strokes of zero width, which are as thin as the
+	// output device can paint them, can reach beyond the GlyphExtents.  The
+	// value is a multiple of the width and height of the pen the device uses
+	// for such strokes, and is the largest one of all glyphs.  Glyphs which
+	// are confined to the box of their d1 operator and glyphs with infinite
+	// extent do not count.  The value is zero if no other glyph paints such a
+	// stroke, and positive infinity if the reach has no bound.
+	ZeroWidthReach float64
 
 	Widths []float64 // indexed by GID, text space units
 }

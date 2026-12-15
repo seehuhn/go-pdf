@@ -28,7 +28,9 @@ const (
 	touchTol = Tolerance
 
 	// zeroWidthReach is the reach in page units of a line of width zero,
-	// which the viewer draws as thinnest possible line.
+	// which the viewer draws as the thinnest possible line.  The tip of a
+	// miter join can reach further, by a distance which depends on the
+	// resolution of the viewer; this is not accounted for.
 	zeroWidthReach = 0.5
 
 	// insideEps absorbs floating-point error in inside tests.

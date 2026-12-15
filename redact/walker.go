@@ -1053,8 +1053,8 @@ func isPathOp(name content.OpName) bool {
 	return false
 }
 
-// clipCount counts the glyphs of a text object which are shown in a clipping
-// text rendering mode.
+// clipCount counts the glyphs of a text object which add an outline to the
+// clipping path.
 type clipCount struct {
 	removed, kept int
 }
@@ -1077,7 +1077,7 @@ type showItem struct {
 // must already include the effect of the operator on the text line matrix,
 // and the text matrix is advanced past the text.  The result is nil if the
 // operator is kept, and lost reports whether text was removed.  The glyphs
-// shown in a clipping mode are counted in clip.
+// which add to the clipping path are counted in clip.
 func (wk *walker) analyzeText(gs *graphics.State, name content.OpName, args []pdf.Object, clip *clipCount) (op *opPlan, lost bool) {
 	var strs []pdf.Object // strings and numbers
 	switch name {
@@ -1113,9 +1113,15 @@ func (wk *walker) analyzeText(gs *graphics.State, name content.OpName, args []pd
 				needed = needed || it.removed
 				if mode := gs.TextRenderingMode; mode >= graphics.TextRenderingModeFillClip &&
 					mode <= graphics.TextRenderingModeClip {
-					if it.removed {
+					outline, err := wk.fonts.get(f).hasOutline(&code, wk.chargeOp)
+					switch {
+					case err != nil:
+						wk.err = err
+					case !outline:
+						// adds nothing to the clipping path
+					case it.removed:
 						clip.removed++
-					} else {
+					default:
 						clip.kept++
 					}
 				}
@@ -1339,19 +1345,28 @@ func (wk *walker) hitsRegion(gs *graphics.State, f font.Instance, code *font.Cod
 	}
 
 	userToPage := gs.CTM.Mul(wk.base)
-	corners := transformPoints(pts, gs.GlyphMatrix(code).Mul(userToPage))
-	if !poly(corners).isFinite() {
+	M := gs.GlyphMatrix(code).Mul(userToPage)
+	corners := transformPoints(pts.fixed, M)
+	ink := transformPoints(pts.ink, M)
+	if !poly(corners).isFinite() || !poly(ink).isFinite() {
 		// The position cannot be represented, for example after an
 		// advance which overflows.  Such a glyph is removed, so that the
 		// rewritten stream need not reproduce its position.
 		return true
 	}
-	box := convexHull(corners)
-	switch gs.TextRenderingMode {
-	case graphics.TextRenderingModeStroke, graphics.TextRenderingModeFillStroke,
-		graphics.TextRenderingModeStrokeClip, graphics.TextRenderingModeFillStrokeClip:
-		box = box.grow(strokeReach(gs.LineWidth, gs.MiterLimit, gs.LineJoin, gs.LineCap, userToPage))
+	reach := 0.0
+	if pts.zeroWidth {
+		reach = zeroWidthReach
 	}
+	if !gb.type3 {
+		switch gs.TextRenderingMode {
+		case graphics.TextRenderingModeStroke, graphics.TextRenderingModeFillStroke,
+			graphics.TextRenderingModeStrokeClip, graphics.TextRenderingModeFillStrokeClip:
+			reach = strokeReach(gs.LineWidth, gs.MiterLimit, gs.LineJoin, gs.LineCap, userToPage)
+		}
+	}
+	// strokes widen the ink, but not the advance box or a declared box
+	box := convexHull(append(corners, convexHull(ink).grow(reach)...))
 	for _, h := range wk.hulls {
 		if intersects(box, h, touchTol) {
 			return true

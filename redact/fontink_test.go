@@ -242,7 +242,7 @@ func TestSfntInkGlyf(t *testing.T) {
 	}
 	upem := float64(sf.UnitsPerEm)
 	for _, p := range []vec.Vec2{{X: -100 / upem, Y: -400 / upem}, {X: 1500 / upem, Y: 2000 / upem}} {
-		if !covers(got, p) {
+		if !covers(got.Rect, p) {
 			t.Errorf("bounds %v miss %v", got, p)
 		}
 	}
