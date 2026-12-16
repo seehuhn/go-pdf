@@ -196,9 +196,10 @@ func NeverShown(a Annotation) bool {
 //
 // The annotation this one replies to is not resolved here.  Reading a page's
 // annotations ([seehuhn.de/go/pdf/annotation/decode.PageAnnotations]) clears
-// an IRT entry whose target is not an annotation on the same page, so a
-// malformed reference reads as an ordinary annotation rather than a reply to
-// a thread that does not exist.
+// an IRT entry whose target is not an annotation on the same page, and one IRT
+// entry in each cycle of replies.  An annotation with such an entry is read as
+// an ordinary annotation rather than as a reply in a thread that does not
+// exist.
 func IsReply(a Annotation) bool {
 	ma, isMarkup := a.(MarkupAnnotation)
 	if !isMarkup {

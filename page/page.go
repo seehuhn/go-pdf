@@ -750,7 +750,7 @@ func Decode(c pdf.Cursor, obj pdf.Object, _ bool) (*Page, error) {
 
 	// Annots
 	if obj := dict["Annots"]; obj != nil {
-		// single-flighted: the IRT repair modifies shared annotations
+		// single-flighted: the IRT repairs modify shared annotations
 		annots, err := pdf.Optional(c.DecodeExclusive(obj, decodeAnnots))
 		if err != nil {
 			return nil, err

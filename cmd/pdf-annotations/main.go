@@ -6,10 +6,12 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"seehuhn.de/go/pdf"
 	"seehuhn.de/go/pdf/annotation"
@@ -48,7 +50,7 @@ func main() {
 
 func run() error {
 	for _, fname := range flag.Args() {
-		if err := processFile(fname); err != nil {
+		if err := processFile(os.Stdout, fname); err != nil {
 			return err
 		}
 	}
@@ -63,7 +65,8 @@ type annotEntry struct {
 	markup *annotation.Markup
 }
 
-func processFile(fname string) error {
+// processFile lists the markup annotations of a PDF file, page by page.
+func processFile(out io.Writer, fname string) error {
 	var opt *pdf.ReaderOptions
 	if *passwdArg != "" {
 		opt = &pdf.ReaderOptions{
@@ -93,22 +96,24 @@ func processFile(fname string) error {
 
 		refs, annots, err := decode.PageAnnotations(pdf.CursorAt(x, nil), pageDict["Annots"])
 		if err != nil {
-			continue
+			return err
 		}
 
-		// keep only markup annotations
+		// keep only markup annotations, each listed once
 		var entries []annotEntry
+		seen := make(map[pdf.Reference]bool)
 		for i, a := range annots {
-			m := getMarkup(a)
-			if m == nil {
+			m, isMarkup := a.(annotation.MarkupAnnotation)
+			if !isMarkup || seen[refs[i]] {
 				continue
 			}
+			seen[refs[i]] = true
 
 			entries = append(entries, annotEntry{
 				ref:    refs[i],
 				annot:  a,
 				common: a.GetCommon(),
-				markup: m,
+				markup: m.GetMarkup(),
 			})
 		}
 
@@ -117,19 +122,24 @@ func processFile(fname string) error {
 		}
 
 		if !first {
-			fmt.Println()
+			fmt.Fprintln(out)
 		}
 		first = false
-		fmt.Printf("Page %d:\n", pageNo+1)
+		fmt.Fprintf(out, "Page %d:\n", pageNo+1)
 
-		printAnnotationTree(entries)
+		printAnnotationTree(out, entries)
 	}
 
 	return nil
 }
 
+// maxIndentLevel is the number of levels of replies shown by indentation.
+// Deeper replies are printed at the last level, so that the length of a line
+// stays bounded and some room for the text remains.
+const maxIndentLevel = 18
+
 // printAnnotationTree builds the reply tree and prints it.
-func printAnnotationTree(entries []annotEntry) {
+func printAnnotationTree(out io.Writer, entries []annotEntry) {
 	// build index from reference to entry
 	byRef := make(map[pdf.Reference]*annotEntry)
 	for i := range entries {
@@ -162,9 +172,44 @@ func printAnnotationTree(entries []annotEntry) {
 	// print tree
 	for i, root := range roots {
 		if i > 0 {
-			fmt.Println()
+			fmt.Fprintln(out)
 		}
-		printEntry(root, "  ", "  ", children)
+		printThread(out, root, children)
+	}
+}
+
+// printThread prints an annotation, followed by all direct and indirect
+// replies to it.
+func printThread(out io.Writer, root *annotEntry, children map[pdf.Reference][]*annotEntry) {
+	type item struct {
+		entry              *annotEntry
+		prefix, contPrefix string
+		level              int
+	}
+
+	// the entries still to be printed, the next one last
+	todo := []item{{entry: root, prefix: "  ", contPrefix: "  "}}
+	for len(todo) > 0 {
+		it := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+
+		printEntry(out, it.entry, it.prefix, it.contPrefix)
+
+		kids := children[it.entry.ref]
+		for i, child := range slices.Backward(kids) {
+			next := item{entry: child, prefix: it.prefix, contPrefix: it.contPrefix, level: it.level}
+			if it.level < maxIndentLevel {
+				next.level++
+				if i == len(kids)-1 {
+					next.prefix = it.contPrefix + "└─ "
+					next.contPrefix = it.contPrefix + "   "
+				} else {
+					next.prefix = it.contPrefix + "├─ "
+					next.contPrefix = it.contPrefix + "│  "
+				}
+			}
+			todo = append(todo, next)
+		}
 	}
 }
 
@@ -184,10 +229,10 @@ func sortByDate(entries []*annotEntry) {
 	})
 }
 
-// printEntry prints a single annotation and its children.
-// prefix is the indentation for this entry's first line.
-// contPrefix is the indentation for continuation lines and children.
-func printEntry(e *annotEntry, prefix, contPrefix string, children map[pdf.Reference][]*annotEntry) {
+// printEntry prints a single annotation.
+// prefix is the indentation for the first line.
+// contPrefix is the indentation for continuation lines.
+func printEntry(out io.Writer, e *annotEntry, prefix, contPrefix string) {
 	typeName := string(e.annot.AnnotationType())
 	rect := formatRect(e.common.Rect)
 
@@ -201,7 +246,7 @@ func printEntry(e *annotEntry, prefix, contPrefix string, children map[pdf.Refer
 
 	// line 1: type, contents summary, rect
 	contents := e.common.Contents.String()
-	fmt.Printf("%s%s%s %s\n", prefix, label, typeName, rect)
+	fmt.Fprintf(out, "%s%s%s %s\n", prefix, label, typeName, rect)
 
 	// line 2: date and user
 	var meta []string
@@ -215,27 +260,12 @@ func printEntry(e *annotEntry, prefix, contPrefix string, children map[pdf.Refer
 		meta = append(meta, fmt.Sprintf("[%s]", e.markup.Subject))
 	}
 	if len(meta) > 0 {
-		fmt.Printf("%s  %s\n", contPrefix, strings.Join(meta, "  "))
+		fmt.Fprintf(out, "%s  %s\n", contPrefix, strings.Join(meta, "  "))
 	}
 
 	// contents text, wrapped
 	if contents != "" {
-		printWrapped(contents, contPrefix+"  ", 78)
-	}
-
-	// print children
-	kids := children[e.ref]
-	for i, child := range kids {
-		last := i == len(kids)-1
-		var childPrefix, childCont string
-		if last {
-			childPrefix = contPrefix + "└─ "
-			childCont = contPrefix + "   "
-		} else {
-			childPrefix = contPrefix + "├─ "
-			childCont = contPrefix + "│  "
-		}
-		printEntry(child, childPrefix, childCont, children)
+		printWrapped(out, contents, contPrefix+"  ", 78)
 	}
 }
 
@@ -250,25 +280,25 @@ func formatRect(r pdf.Rectangle) string {
 // printWrapped prints text word-wrapped at maxWidth, preserving paragraph
 // breaks.  Per PDF spec 12.5.6.2, paragraphs in Contents are separated by
 // carriage return (0x0D).  We also accept \n and \r\n.
-func printWrapped(text, indent string, maxWidth int) {
+func printWrapped(out io.Writer, text, indent string, maxWidth int) {
 	// normalize line endings to \n
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")
 
 	paragraphs := strings.Split(text, "\n")
-	width := maxWidth - len(indent)
+	width := maxWidth - utf8.RuneCountInString(indent)
 	width = max(width, 20)
 
 	for i, para := range paragraphs {
 		if i > 0 {
-			fmt.Printf("%s\n", indent)
+			fmt.Fprintf(out, "%s\n", indent)
 		}
 		if para == "" {
 			continue
 		}
 		lines := wrapLine(para, width)
 		for _, line := range lines {
-			fmt.Printf("%s%s\n", indent, line)
+			fmt.Fprintf(out, "%s%s\n", indent, line)
 		}
 	}
 }
@@ -282,53 +312,18 @@ func wrapLine(text string, width int) []string {
 
 	var lines []string
 	current := words[0]
+	currentWidth := utf8.RuneCountInString(current)
 	for _, word := range words[1:] {
-		if len(current)+1+len(word) <= width {
+		wordWidth := utf8.RuneCountInString(word)
+		if currentWidth+1+wordWidth <= width {
 			current += " " + word
+			currentWidth += 1 + wordWidth
 		} else {
 			lines = append(lines, current)
 			current = word
+			currentWidth = wordWidth
 		}
 	}
 	lines = append(lines, current)
 	return lines
-}
-
-// getMarkup returns the Markup fields from a markup annotation, or nil if
-// the annotation is not a markup type.
-func getMarkup(a annotation.Annotation) *annotation.Markup {
-	switch v := a.(type) {
-	case *annotation.Text:
-		return &v.Markup
-	case *annotation.FreeText:
-		return &v.Markup
-	case *annotation.Line:
-		return &v.Markup
-	case *annotation.Square:
-		return &v.Markup
-	case *annotation.Circle:
-		return &v.Markup
-	case *annotation.Polygon:
-		return &v.Markup
-	case *annotation.PolyLine:
-		return &v.Markup
-	case *annotation.TextMarkup:
-		return &v.Markup
-	case *annotation.Caret:
-		return &v.Markup
-	case *annotation.Stamp:
-		return &v.Markup
-	case *annotation.Ink:
-		return &v.Markup
-	case *annotation.FileAttachment:
-		return &v.Markup
-	case *annotation.Sound:
-		return &v.Markup
-	case *annotation.Redact:
-		return &v.Markup
-	case *annotation.Projection:
-		return &v.Markup
-	default:
-		return nil
-	}
 }

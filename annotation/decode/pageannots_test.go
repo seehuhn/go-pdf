@@ -5,6 +5,7 @@ package decode
 
 import (
 	"errors"
+	"maps"
 	"testing"
 
 	"seehuhn.de/go/pdf"
@@ -61,6 +62,112 @@ func TestPageAnnotationsIRTRepair(t *testing.T) {
 	}
 	if got := annots[2].(*annotation.Text).InReplyTo; got != 0 {
 		t.Errorf("dangling reply: InReplyTo = %v, want 0", got)
+	}
+}
+
+// TestPageAnnotationsReplyCycle checks that following the IRT entries from any
+// annotation comes to an end, even where the file has them form cycles, that
+// each cycle loses only one of its links, and that a reply to a member of a
+// cycle keeps its link.
+func TestPageAnnotationsReplyCycle(t *testing.T) {
+	w, _ := memfile.NewPDFWriter(t, pdf.V1_7, nil)
+
+	refs := make([]pdf.Reference, 7)
+	for i := range refs {
+		refs[i] = w.Alloc()
+	}
+	irt := []int{
+		1, 0, // two annotations replying to each other
+		2,       // a reply to itself
+		5, 3, 4, // a cycle of three
+		4, // a reply to a member of the cycle
+	}
+	var arr pdf.Array
+	for i, target := range irt {
+		w.Put(refs[i], pdf.Dict{
+			"Type": pdf.Name("Annot"), "Subtype": pdf.Name("Text"),
+			"Rect": pageAnnotRect, "IRT": refs[target],
+		})
+		arr = append(arr, refs[i])
+	}
+
+	_, annots, err := PageAnnotations(pdf.NewCursor(w), arr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(annots) != len(refs) {
+		t.Fatalf("got %d annotations, want %d", len(annots), len(refs))
+	}
+
+	target := map[pdf.Reference]pdf.Reference{}
+	for i, a := range annots {
+		target[refs[i]] = a.(*annotation.Text).InReplyTo
+	}
+	for _, start := range refs {
+		steps := 0
+		for ref := start; ref != 0 && steps <= len(refs); ref = target[ref] {
+			steps++
+		}
+		if steps > len(refs) {
+			t.Errorf("the replies starting at %s form a cycle", start)
+		}
+	}
+	for _, cycle := range [][]pdf.Reference{refs[0:2], refs[2:3], refs[3:6]} {
+		cleared := 0
+		for _, ref := range cycle {
+			if target[ref] == 0 {
+				cleared++
+			}
+		}
+		if cleared != 1 {
+			t.Errorf("cycle %v: %d links cleared, want 1", cycle, cleared)
+		}
+	}
+	if got := target[refs[6]]; got != refs[4] {
+		t.Errorf("reply from outside the cycle: InReplyTo = %v, want %v", got, refs[4])
+	}
+}
+
+// TestPageAnnotationsRepairRoundTrip checks that an annotation whose IRT entry
+// is cleared can be written, and reads back unchanged, where the file also
+// gives entries which are only valid together with IRT.
+func TestPageAnnotationsRepairRoundTrip(t *testing.T) {
+	extra := map[string]pdf.Dict{
+		"state": {
+			"T": pdf.Text("reviewer"), "StateModel": pdf.Text("Review"),
+			"State": pdf.Text("Accepted"),
+		},
+		"reply": {"RT": pdf.Name("R")},
+		"group": {"RT": pdf.Name("Group")},
+	}
+	for name, entries := range extra {
+		for _, target := range []string{"self", "off-page"} {
+			t.Run(name+"/"+target, func(t *testing.T) {
+				w, _ := memfile.NewPDFWriter(t, pdf.V1_7, nil)
+				ref := w.Alloc()
+				irt := ref
+				if target == "off-page" {
+					irt = w.Alloc()
+				}
+				dict := pdf.Dict{
+					"Type": pdf.Name("Annot"), "Subtype": pdf.Name("Text"),
+					"Rect": pageAnnotRect, "IRT": irt,
+				}
+				maps.Copy(dict, entries)
+				if err := w.Put(ref, dict); err != nil {
+					t.Fatal(err)
+				}
+
+				_, annots, err := PageAnnotations(pdf.NewCursor(w), pdf.Array{ref})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(annots) != 1 {
+					t.Fatalf("got %d annotations, want 1", len(annots))
+				}
+				roundTripFile(t, pdf.V1_7, annots[0])
+			})
+		}
 	}
 }
 
