@@ -99,15 +99,13 @@ func processFile(out io.Writer, fname string) error {
 			return err
 		}
 
-		// keep only markup annotations, each listed once
+		// keep only markup annotations
 		var entries []annotEntry
-		seen := make(map[pdf.Reference]bool)
 		for i, a := range annots {
 			m, isMarkup := a.(annotation.MarkupAnnotation)
-			if !isMarkup || seen[refs[i]] {
+			if !isMarkup {
 				continue
 			}
-			seen[refs[i]] = true
 
 			entries = append(entries, annotEntry{
 				ref:    refs[i],

@@ -6,6 +6,7 @@ package decode
 import (
 	"errors"
 	"maps"
+	"slices"
 	"testing"
 
 	"seehuhn.de/go/pdf"
@@ -213,6 +214,93 @@ func TestPageAnnotationsSkip(t *testing.T) {
 	}
 	if _, ok := annots[1].(*annotation.Square); !ok {
 		t.Errorf("annots[1] is %T, want *annotation.Square", annots[1])
+	}
+}
+
+// TestPageAnnotationsRepeated checks an array which lists annotations several
+// times, under the same or under different references, together with malformed
+// entries and broken replies.  Each annotation is returned once, every reply
+// is to one of the annotations returned, and every chain of replies ends.
+func TestPageAnnotationsRepeated(t *testing.T) {
+	w, _ := memfile.NewPDFWriter(t, pdf.V1_7, nil)
+
+	put := func(ref pdf.Reference, obj pdf.Object) {
+		t.Helper()
+		if err := w.Put(ref, obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	text := func(ref, irt pdf.Reference) {
+		t.Helper()
+		dict := pdf.Dict{
+			"Type": pdf.Name("Annot"), "Subtype": pdf.Name("Text"),
+			"Rect": pageAnnotRect,
+		}
+		if irt != 0 {
+			dict["IRT"] = irt
+		}
+		put(ref, dict)
+	}
+
+	parent, parentAlias, reply := w.Alloc(), w.Alloc(), w.Alloc()
+	text(parent, 0)
+	put(parentAlias, parent)
+	text(reply, parentAlias)
+
+	// two annotations replying to each other
+	left, leftAlias, right := w.Alloc(), w.Alloc(), w.Alloc()
+	text(left, right)
+	put(leftAlias, left)
+	text(right, left)
+
+	stray, dangling := w.Alloc(), w.Alloc()
+	text(stray, 0)
+	text(dangling, stray)
+
+	bad := w.Alloc()
+	put(bad, pdf.Integer(7))
+
+	c := pdf.NewCursor(w)
+	refs, annots, err := PageAnnotations(c, pdf.Array{
+		bad, parent, reply, parentAlias, bad, leftAlias, right, left,
+		parent, dangling, reply, bad,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []pdf.Reference{parent, reply, leftAlias, right, dangling}
+	if !slices.Equal(refs, want) {
+		t.Fatalf("refs = %v, want %v", refs, want)
+	}
+	if len(annots) != len(refs) {
+		t.Fatalf("got %d annotations for %d references", len(annots), len(refs))
+	}
+
+	target := make(map[pdf.Reference]pdf.Reference)
+	for i, a := range annots {
+		if slices.Contains(annots[:i], a) {
+			t.Errorf("annotation %s is returned more than once", refs[i])
+		}
+		if b, err := c.Decode(refs[i], Annotation); err != nil || a != b {
+			t.Errorf("annots[%d] was not read from refs[%d]", i, i)
+		}
+		irt := a.(*annotation.Text).InReplyTo
+		if irt != 0 && !slices.Contains(refs, irt) {
+			t.Errorf("annotation %s replies to %s, which is not returned", refs[i], irt)
+		}
+		target[refs[i]] = irt
+	}
+	for _, start := range refs {
+		steps := 0
+		for ref := start; ref != 0 && steps <= len(refs); ref = target[ref] {
+			steps++
+		}
+		if steps > len(refs) {
+			t.Errorf("the replies starting at %s form a cycle", start)
+		}
+	}
+	if got := target[reply]; got != parent {
+		t.Errorf("valid reply: InReplyTo = %v, want %v", got, parent)
 	}
 }
 

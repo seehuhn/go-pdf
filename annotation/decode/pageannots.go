@@ -22,8 +22,11 @@ import (
 // to the IRT target.
 //
 // Array entries that are not indirect references are skipped, as are entries
-// that are malformed.  Other errors, such as I/O errors, are returned.  The
+// that are malformed.  An annotation which the array lists several times is
+// returned once, at its first place, even where the array uses different
+// references for it.  Other errors, such as I/O errors, are returned.  The
 // two slices are aligned: refs[i] is the reference annots[i] was read from.
+// Every IRT entry left in place names one of the references in refs.
 //
 // Every consumer of a page's annotations should obtain them through this
 // function (or through the page decoder, which does).  An annotation decoded
@@ -41,13 +44,18 @@ func PageAnnotations(c pdf.Cursor, obj pdf.Object) (refs []pdf.Reference, annots
 		return nil, nil, err
 	}
 
-	// the first position of each annotation in the returned slices
+	// the references tried so far, including those of malformed annotations
+	seen := make(map[pdf.Reference]bool)
+	// the position of each annotation in the returned slices, by value and by
+	// every reference the array gives for it
+	position := make(map[annotation.Annotation]int)
 	index := make(map[pdf.Reference]int)
 	for _, item := range arr {
 		ref, ok := item.(pdf.Reference)
-		if !ok {
+		if !ok || seen[ref] {
 			continue
 		}
+		seen[ref] = true
 		a, err := c.Decode(item, Annotation)
 		if pdf.IsReadError(err) {
 			return nil, nil, err
@@ -55,38 +63,47 @@ func PageAnnotations(c pdf.Cursor, obj pdf.Object) (refs []pdf.Reference, annots
 			// permissive: skip malformed annotations
 			continue
 		}
-		if _, seen := index[ref]; !seen {
-			index[ref] = len(refs)
+		if i, ok := position[a]; ok {
+			// another reference leading to the same object
+			index[ref] = i
+			continue
 		}
+		position[a] = len(refs)
+		index[ref] = len(refs)
 		refs = append(refs, ref)
 		annots = append(annots, a)
 	}
 
-	// clear InReplyTo entries whose target is not on this page (table 172)
+	// clear InReplyTo entries whose target is not on this page (table 172),
+	// and make the others use the references returned
 	for _, a := range annots {
-		if m, ok := a.(annotation.MarkupAnnotation); ok {
-			irt := m.GetMarkup().InReplyTo
-			if _, onPage := index[irt]; irt != 0 && !onPage {
-				clearInReplyTo(m)
-			}
+		m, ok := a.(annotation.MarkupAnnotation)
+		if !ok || m.GetMarkup().InReplyTo == 0 {
+			continue
+		}
+		markup := m.GetMarkup()
+		if i, onPage := index[markup.InReplyTo]; !onPage {
+			clearInReplyTo(m)
+		} else if refs[i] != markup.InReplyTo {
+			markup.InReplyTo = refs[i]
 		}
 	}
 
-	breakReplyCycles(refs, annots, index)
+	breakReplyCycles(annots, index)
 
 	return refs, annots, nil
 }
 
 // breakReplyCycles clears one IRT entry in each cycle the annotations of a
-// page form, so that every chain of replies ends.  The index gives the first
-// position of each reference in refs.
-func breakReplyCycles(refs []pdf.Reference, annots []annotation.Annotation, index map[pdf.Reference]int) {
+// page form, so that every chain of replies ends.  The index gives the
+// position in annots of the annotation each reference leads to.
+func breakReplyCycles(annots []annotation.Annotation, index map[pdf.Reference]int) {
 	// visited[i] is 1 plus the start of the walk which reached annotation i
 	visited := make([]int, len(annots))
 	var path []int
 	for start := range annots {
 		path = path[:0]
-		i, ok := index[refs[start]], true
+		i, ok := start, true
 		for ok && visited[i] == 0 {
 			visited[i] = start + 1
 			path = append(path, i)
