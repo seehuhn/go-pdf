@@ -24,6 +24,17 @@ import (
 const (
 	freeTextFontSize = 12
 	freeTextPadding  = 2
+
+	// freeTextBaseline is how far below the top of its line the baseline of
+	// FreeText content sits, as a fraction of the line height.
+	//
+	// The fonts' ascent is no guide here: accented capitals reach above it, and
+	// the fonts are not embedded, so that a substitute with taller letters may
+	// be drawn.  For the built-in fonts, with their leading of 1.2, this value
+	// leaves 0.936 em above the baseline and 0.264 em below it, enough for
+	// every Latin glyph of Helvetica and Courier and of their bundled
+	// substitutes.
+	freeTextBaseline = 0.78
 )
 
 // freeTextFont returns the font a FreeText annotation's text is drawn in:
@@ -124,7 +135,9 @@ func (g *Generator) addFreeTextAppearance(a *annotation.FreeText) (*form.Form, e
 			if bgCol != nil {
 				b.SetFillColor(bgCol)
 			}
-			b.Rectangle(inner.LLx+lw/2, inner.LLy+lw/2, inner.Dx()-lw, inner.Dy()-lw)
+			b.Rectangle(
+				pdf.Round(inner.LLx+lw/2, 4), pdf.Round(inner.LLy+lw/2, 4),
+				pdf.Round(inner.Dx()-lw, 4), pdf.Round(inner.Dy()-lw, 4))
 			switch {
 			case bgCol != nil && hasBorder:
 				b.FillAndStroke()
@@ -148,12 +161,13 @@ func (g *Generator) addFreeTextAppearance(a *annotation.FreeText) (*form.Form, e
 	if !a.Contents.IsZero() {
 		F := g.freeTextFont(a)
 
-		clipLeft := inner.LLx + lw + freeTextPadding
-		clipBottom := inner.LLy + lw + freeTextPadding
-		clipWidth := inner.Dx() - 2*lw - 2*freeTextPadding
-		clipHeight := inner.Dy() - 2*lw - 2*freeTextPadding
+		clipLeft := pdf.Round(inner.LLx+lw+freeTextPadding, 4)
+		clipBottom := pdf.Round(inner.LLy+lw+freeTextPadding, 4)
+		clipWidth := pdf.Round(inner.Dx()-2*lw-2*freeTextPadding, 4)
+		clipHeight := pdf.Round(inner.Dy()-2*lw-2*freeTextPadding, 4)
 
-		lineHeight := pdf.Round(F.GetGeometry().Leading*size, 2)
+		leading := F.GetGeometry().Leading
+		lineHeight := pdf.Round(leading*size, 2)
 
 		b.PushGraphicsState()
 		if co != nil {
@@ -170,10 +184,7 @@ func (g *Generator) addFreeTextAppearance(a *annotation.FreeText) (*form.Form, e
 		b.TextSetHorizontalScaling(1)
 		b.TextSetRise(0)
 		wrapper := text.WrapWith(g.breaker(), clipWidth, a.Contents.String())
-		// The first baseline sits one ascent below the top of the content
-		// area.  This leaves the rest of the leading below the last line,
-		// where the descenders need it, instead of above the first line.
-		yPos := inner.URy - lw - freeTextPadding - pdf.Round(F.GetGeometry().Ascent*size, 2)
+		yPos := pdf.Round(inner.URy-lw-freeTextPadding-pdf.Round(freeTextBaseline*leading*size, 2), 4)
 		lineNo := 0
 		for line := range wrapper.Lines(F, size) {
 			switch lineNo {
@@ -195,7 +206,6 @@ func (g *Generator) addFreeTextAppearance(a *annotation.FreeText) (*form.Form, e
 			}
 			b.TextShowGlyphs(line)
 
-			yPos -= lineHeight
 			lineNo++
 		}
 		b.TextEnd()
